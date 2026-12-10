@@ -178,7 +178,7 @@ export const StudioDock: React.FC<StudioDockProps> = ({
           transform: dockOpen ? 'translateY(0)' : 'translateY(calc(100% + 28px))',
           opacity: dockOpen ? 1 : 0,
           pointerEvents: dockOpen ? 'auto' : 'none',
-          maxHeight: dockOpen ? '370px' : '0px',
+          maxHeight: dockOpen ? '420px' : '0px',
         }}
       >
         {/* Row 1: Curated Deep-Sea Species Presets + Mix & Quick Studio Actions */}

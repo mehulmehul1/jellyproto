@@ -70,7 +70,7 @@ export interface SkinnedTailRuntime {
   mode: 'ribbon' | 'tube';
   geometry: THREE.BufferGeometry;
   rows: number;
-  cols: number; // cols for ribbon OR radialSegs for tube
+  cols: number;
   positions: Float32Array;
   positionsPrev: Float32Array;
   normals: Float32Array;
@@ -101,14 +101,19 @@ interface ParticleRanges {
 }
 
 /**
- * Analytical toroidal vortex-ring wake + gentle abyssal drift + live cursor fluid dipole.
- * Runs natively inside Particulate.ParticleSystem.tick() so outer bell, inner subumbrella,
- * gonads, oral arms, central tail, and marginal tentacles share one continuous fluid medium.
+ * Unified Jet-Propulsion Hydrodynamic Force running natively inside Particulate.js:
+ * Combines:
+ * 1. Relative downward ocean slipstream proportional to instantaneous `swimVelocity`
+ *    (as the medusa jets upward, the water rushes smoothly down past oral curtains, tail & tentacles!)
+ * 2. Analytical shed toroidal vortex ring expanding & descending beneath the bell margin
+ * 3. Organic 3D oceanic turbulence harmonics so every strand trails with living individuality
+ * 4. Interactive cursor fluid dipole
  */
 export class VortexWakeForce extends Particulate.Force {
   public time = 0;
   public jetStrength = 0;
-  public vortexStrength = 0.8;
+  public swimVelocity = 12;
+  public vortexStrength = 0.85;
   public bellRadius = 21;
   public ringY = 4;
   public vortexDrop = 0;
@@ -141,61 +146,83 @@ export class VortexWakeForce extends Particulate.Force {
     const tz = rx;
 
     const t = this.time;
-    const swirlA = Math.sin(t * 0.42 + y * 0.045 + z * 0.03);
-    const swirlB = Math.cos(t * 0.36 + y * 0.038 - x * 0.03);
-    const currentX = swirlA * 1.15 + tx * Math.sin(t * 0.25 + y * 0.025) * 0.65;
-    const currentZ = swirlB * 1.15 + tz * Math.sin(t * 0.25 + y * 0.025) * 0.65;
+    const angle = Math.atan2(z, x);
 
-    const ringRadius = this.bellRadius * 0.82;
-    const vortexCenterY = this.ringY - 6.0 - this.vortexDrop * 24.0;
+    // Rich 3D traveling pelagic waves — creates graceful, non-uniform S-curves down every filament!
+    const phaseY = y * 0.068 + t * 2.1;
+    const waveX =
+      Math.sin(phaseY + z * 0.045) * 4.8 +
+      Math.cos(y * 0.11 - t * 1.55 + angle * 2.0) * 2.6 +
+      tx * Math.sin(t * 0.72 + y * 0.04) * 2.8;
+    const waveZ =
+      Math.cos(phaseY - x * 0.045) * 4.8 +
+      Math.sin(y * 0.11 - t * 1.45 - angle * 2.0) * 2.6 +
+      tz * Math.sin(t * 0.72 + y * 0.04) * 2.8;
+
+    // Analytical shed toroidal vortex ring descending through the wake on every jet stroke
+    const ringRadius = this.bellRadius * (0.78 + this.vortexDrop * 0.42);
+    const vortexCenterY = this.ringY - 4.0 - this.vortexDrop * 38.0;
     const dy = y - vortexCenterY;
     const dRingR = rXZ - ringRadius;
-    const coreDistSq = dRingR * dRingR + dy * dy + 28.0;
-    const vortexGain = (this.jetStrength * 26.0 + 3.2) * this.vortexStrength;
+    const coreDistSq = dRingR * dRingR + dy * dy + 34.0;
+    const vortexGain = (this.jetStrength * 52.0 + 7.5) * this.vortexStrength;
 
-    const vRad = (dy / coreDistSq) * vortexGain * 14.0;
-    const vDown = (-dRingR / coreDistSq) * vortexGain * 11.0;
+    // Poloidal vortex circulation:
+    // Strong downward axial jet inside the ring, billowing outward swirl around & below the ring!
+    const vRad = (dy / coreDistSq) * vortexGain * 22.0;
+    const vDown = (-dRingR / coreDistSq) * vortexGain * 18.0;
+
+    // Continuous downward pelagic slipstream driven directly by upward jet swimVelocity!
+    const slipstreamDown = -7.5 - this.swimVelocity * 1.15 - this.jetStrength * 16.0;
 
     if (pIdx >= this.ranges.tentacleStart && pIdx < this.ranges.tentacleEnd) {
-      f0[ix] += rx * vRad * 0.95 + currentX * 1.45;
-      f0[ix + 1] += -12.5 + vDown * 0.85 - this.jetStrength * 4.5;
-      f0[ix + 2] += rz * vRad * 0.95 + currentZ * 1.45;
+      // Marginal tentacles: ride the slipstream + billow in the toroidal wake + individual wave curl
+      const depthBelowBell = Math.max(0, this.ringY - y);
+      const radialFlare = Math.sin(depthBelowBell * 0.08 - t * 2.3 + angle) * 3.8 * this.vortexStrength;
+      f0[ix] += rx * (vRad * 1.15 + radialFlare) + waveX * 1.25;
+      f0[ix + 1] += slipstreamDown + vDown * 0.9;
+      f0[ix + 2] += rz * (vRad * 1.15 + radialFlare) + waveZ * 1.25;
     } else if (pIdx >= this.ranges.tailStart && pIdx < this.ranges.tailEnd) {
-      // Central axial tail rides straight inside the jet core with graceful sinusoidal S-sway
-      f0[ix] += rx * vRad * 0.35 + currentX * 1.3;
-      f0[ix + 1] += -13.5 + vDown * 1.05 - this.jetStrength * 7.2;
-      f0[ix + 2] += rz * vRad * 0.35 + currentZ * 1.3;
+      // Central axial tail streams straight through the core jet column with sweeping S-wave undulation
+      f0[ix] += rx * vRad * 0.45 + waveX * 1.15;
+      f0[ix + 1] += slipstreamDown * 1.18 + vDown * 1.1;
+      f0[ix + 2] += rz * vRad * 0.45 + waveZ * 1.15;
     } else if (pIdx >= this.ranges.oralStart && pIdx < this.ranges.oralEnd) {
-      f0[ix] += rx * vRad * 0.62 + currentX * 0.95;
-      f0[ix + 1] += -10.8 + vDown * 0.95 - this.jetStrength * 6.0;
-      f0[ix + 2] += rz * vRad * 0.62 + currentZ * 0.95;
+      // Oral silk curtains billow dramatically in the jet exhaust
+      f0[ix] += rx * vRad * 0.85 + waveX * 0.88;
+      f0[ix + 1] += slipstreamDown * 0.95 + vDown * 1.05;
+      f0[ix + 2] += rz * vRad * 0.85 + waveZ * 0.88;
     } else if (pIdx >= this.ranges.bellEnd && pIdx < this.ranges.subumbrellaEnd) {
-      f0[ix] += currentX * 0.14;
-      f0[ix + 1] += -1.8 - this.jetStrength * 1.8;
-      f0[ix + 2] += currentZ * 0.14;
+      // Inner subumbrella flexes softly with cavity jet pressure
+      f0[ix] += waveX * 0.08;
+      f0[ix + 1] += -3.0 - this.jetStrength * 5.2;
+      f0[ix + 2] += waveZ * 0.08;
     } else if (pIdx >= this.ranges.subumbrellaEnd && pIdx < this.ranges.gonadEnd) {
-      f0[ix] += currentX * 0.1;
-      f0[ix + 1] += -1.2;
-      f0[ix + 2] += currentZ * 0.1;
+      f0[ix] += waveX * 0.06;
+      f0[ix + 1] += -1.8;
+      f0[ix + 2] += waveZ * 0.06;
     } else {
-      f0[ix] += currentX * 0.12;
-      f0[ix + 2] += currentZ * 0.12;
+      // Outer exumbrella gentle hydrostatic drag
+      f0[ix] += waveX * 0.05;
+      f0[ix + 1] += -2.0;
+      f0[ix + 2] += waveZ * 0.05;
     }
 
+    // Live interactive cursor hydrodynamic current dipole
     if (this.cursorActive && pIdx >= this.ranges.subumbrellaEnd) {
       const cdx = x - this.cursorPos.x;
       const cdy = y - this.cursorPos.y;
       const cdz = z - this.cursorPos.z;
       const cDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
-      const maxR = 46.0;
+      const maxR = 52.0;
       if (cDistSq < maxR * maxR) {
         const cDist = Math.sqrt(cDistSq);
         const falloff = 1.0 - cDist / maxR;
         const influence = falloff * falloff;
-        const pushScale = pIdx >= this.ranges.tailStart ? 42.0 : 24.0;
-        f0[ix] += this.cursorVel.x * influence * pushScale + (cdx / (cDist + 2.0)) * influence * 9.0;
-        f0[ix + 1] += this.cursorVel.y * influence * pushScale + (cdy / (cDist + 2.0)) * influence * 6.0;
-        f0[ix + 2] += this.cursorVel.z * influence * pushScale + (cdz / (cDist + 2.0)) * influence * 9.0;
+        const pushScale = pIdx >= this.ranges.tailStart ? 68.0 : 38.0;
+        f0[ix] += this.cursorVel.x * influence * pushScale + (cdx / (cDist + 2.0)) * influence * 14.0;
+        f0[ix + 1] += this.cursorVel.y * influence * pushScale + (cdy / (cDist + 2.0)) * influence * 10.0;
+        f0[ix + 2] += this.cursorVel.z * influence * pushScale + (cdz / (cDist + 2.0)) * influence * 14.0;
       }
     }
   }
@@ -235,6 +262,8 @@ export interface HydrostaticRigData {
   ranges: ParticleRanges;
   parentIndices: Int32Array;
   surgeY: number;
+  swimVelocity: number;
+  swimDistance: number;
   contractPulse: number;
   lastStrokePeak: boolean;
 }
@@ -251,7 +280,89 @@ const _vPos = new THREE.Vector3();
 const _edgeVec = new THREE.Vector3();
 const _surfNorm = new THREE.Vector3();
 
-// ── 1. OUTER BELL SCULPTURAL 3D TOPOLOGY EVALUATOR (8 DISTINCT FORMS) ──
+// ── 1. OUTER BELL SCULPTURAL 3D TOPOLOGY EVALUATOR (ALL 10 SAMUDRA BELL FORMS) ──
+
+function evalPolyline(pts: ReadonlyArray<readonly [number, number]>, t: number): number {
+  if (t <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (t <= pts[i][0]) {
+      const [t0, v0] = pts[i - 1];
+      const [t1, v1] = pts[i];
+      const f = (t - t0) / Math.max(1e-5, t1 - t0);
+      // Smooth Hermite interpolation between control knots for organic sculptural curvature
+      const s = f * f * (3 - 2 * f);
+      return v0 + (v1 - v0) * s;
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+
+function gielisSuperformula(
+  theta: number,
+  m: number,
+  n1: number,
+  n2: number,
+  n3: number,
+): number {
+  const t = (m * theta) / 4.0;
+  const c = Math.pow(Math.abs(Math.cos(t)), n2);
+  const s = Math.pow(Math.abs(Math.sin(t)), n3);
+  const sum = c + s;
+  if (sum < 1e-6) return 1.0;
+  return Math.max(0.55, Math.min(1.45, Math.pow(sum, -1.0 / Math.max(0.15, n1))));
+}
+
+const POLY_SCALLOPED: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.14],
+  [0.16, 0.72],
+  [0.44, 1.02],
+  [0.74, 1.05],
+  [0.9, 0.97],
+  [1, 0.88],
+];
+
+const POLY_LOTUS: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.1],
+  [0.18, 0.36],
+  [0.44, 0.64],
+  [0.72, 0.96],
+  [0.9, 1.18],
+  [1, 1.26],
+];
+
+const POLY_ORCHID: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.1],
+  [0.18, 0.38],
+  [0.45, 0.66],
+  [0.74, 0.98],
+  [0.92, 1.16],
+  [1, 1.22],
+];
+
+const POLY_OPAL_MANTLE: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.08],
+  [0.16, 0.48],
+  [0.36, 0.64],
+  [0.6, 0.66],
+  [0.84, 0.6],
+  [1, 0.52],
+];
+
+const POLY_FLUTED: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.12],
+  [0.16, 0.68],
+  [0.46, 1.04],
+  [0.78, 1.08],
+  [1, 0.94],
+];
+
+const POLY_STAR: ReadonlyArray<readonly [number, number]> = [
+  [0, 0.14],
+  [0.22, 0.72],
+  [0.55, 0.98],
+  [0.82, 1.05],
+  [1, 0.9],
+];
 
 function evalBellPoint(
   variant: BellVariant,
@@ -267,8 +378,92 @@ function evalBellPoint(
   const lobeCos = Math.cos(ang * lappets);
 
   switch (variant) {
+    case 'opalMantle': {
+      // Original Samudra Opal Mantle: sleek torpedo mantle crowned with dramatic bilateral dorsal wing fins!
+      const base = evalPolyline(POLY_OPAL_MANTLE, u);
+      let mod = 1.0;
+      let dy = 0;
+      if (u < 0.46) {
+        const finEnv = Math.sin((u / 0.46) * Math.PI);
+        const lateral = Math.pow(Math.abs(Math.cos(ang)), 3.0);
+        mod *= 1.0 + lateral * 0.92 * finEnv;
+        dy -= Math.pow(Math.abs(Math.cos(ang)), 2.5) * H * 0.08 * finEnv;
+      }
+      const hemScallop = 1.0 + lobeCos * lappetDepth * 0.35 * lappetZone;
+      const r = Math.max(0.08, base * mod * hemScallop) * R;
+      const y = H * (1.0 - Math.pow(u, 1.06)) + dy;
+      return { r, y };
+    }
+    case 'lotusCalyx': {
+      // Original Samudra Lotus Calyx: wide upturned 6-petal flower chalice with 18-wave micro-ruffle!
+      const base = evalPolyline(POLY_LOTUS, u);
+      let mod = 1.0;
+      if (u > 0.2) {
+        const petalT = (u - 0.2) / 0.8;
+        mod *=
+          1.0 +
+          Math.sin(ang * 6.0) * (0.14 + lappetDepth * 0.3) * petalT +
+          Math.cos(ang * 18.0) * 0.036 * petalT * petalT;
+      }
+      let dy = 0;
+      if (u > 0.44) {
+        const yt = (u - 0.44) / 0.56;
+        const softCup = Math.pow(yt, 1.75) * H * 0.22;
+        const petalWave = Math.sin(ang * 6.0) * H * 0.11 * yt * yt;
+        const microRuffle = Math.cos(ang * 18.0) * H * 0.025 * yt * yt;
+        dy = softCup + petalWave + microRuffle;
+      }
+      const depthCurve = Math.sin(u * Math.PI * 0.52);
+      const r = Math.max(0.08, base * mod) * R;
+      const y = H * (1.0 - depthCurve * 0.86) + dy;
+      return { r, y };
+    }
+    case 'orchidCrown': {
+      // Original Samudra Orchid Crown: sculpted tulip-orchid calyx with 5 dramatic upturned dorsal petal spurs!
+      const base = evalPolyline(POLY_ORCHID, u);
+      let mod = 1.0;
+      if (u > 0.18) {
+        const petalT = (u - 0.18) / 0.82;
+        const star5 = Math.pow(Math.max(0, Math.cos(ang * 2.5)), 2.0) * 1.5 - 0.25;
+        mod *= 1.0 + star5 * (0.28 + lappetDepth * 0.45) * petalT;
+      }
+      let dy = 0;
+      if (u > 0.36) {
+        const yt = (u - 0.36) / 0.64;
+        const petalPeak = Math.pow(Math.max(0, Math.cos(ang * 2.5)), 2.2);
+        dy = petalPeak * H * 0.32 * Math.pow(yt, 1.55) + Math.sin(ang * 5.0) * H * 0.06 * yt;
+      }
+      const depthCurve = Math.pow(u, 0.85);
+      const r = Math.max(0.08, base * mod) * R;
+      const y = H * (1.0 - depthCurve * 0.92) + dy;
+      return { r, y };
+    }
+    case 'starCrown': {
+      // Original Samudra Star Crown: true 5-fold Gielis superformula pleated star with gentle helical twist!
+      const base = evalPolyline(POLY_STAR, u);
+      const twistAng = ang + 0.42 * u;
+      const sf = gielisSuperformula(twistAng, 5, 0.72, 1.1, 1.1);
+      const sfBlend = 1.0 + (sf - 1.0) * Math.sin(u * Math.PI * 0.9);
+      const radScallop = 1.0 + lobeCos * lappetDepth * 0.35 * lappetZone;
+      const r = Math.max(0.08, base * sfBlend * radScallop) * R;
+      const y = H * (1.0 - Math.pow(u, 1.2)) - Math.max(0, sf - 1.0) * H * 0.14 * lappetZone;
+      return { r, y };
+    }
+    case 'flutedUmbrella': {
+      // Original Samudra Fluted Nettle: crisp 16-ribbed radial dome with deep vertical fluting!
+      const base = evalPolyline(POLY_FLUTED, u);
+      let flute = 1.0;
+      if (u > 0.12) {
+        const fluteT = Math.sin(Math.min(1, (u - 0.12) / 0.88) * Math.PI * 0.92);
+        flute = 1.0 + Math.cos(ang * 16.0) * (0.085 + lappetDepth * 0.2) * fluteT;
+      }
+      const r = Math.max(0.08, base * flute) * R;
+      const y =
+        H * (1.0 - Math.pow(u, 1.24)) -
+        Math.max(0, Math.cos(ang * 16.0)) * H * lappetDepth * 0.45 * lappetZone;
+      return { r, y };
+    }
     case 'atollaCrown': {
-      // Deep horizontal coronal furrow at u ~ 0.62 + helmet-like flaring lappets
       const dome = Math.pow(Math.sin(u * Math.PI * 0.56), 0.72);
       const furrow = 1.0 - 0.16 * Math.exp(-Math.pow((u - 0.62) / 0.095, 2));
       const flare = 1.0 + 0.15 * Math.pow(Math.max(0, (u - 0.66) / 0.34), 1.3);
@@ -281,7 +476,6 @@ function evalBellPoint(
       return { r, y };
     }
     case 'crystalSaucer': {
-      // Broad convex optical lens saucer
       const lens = Math.pow(Math.sin(u * Math.PI * 0.52), 0.56);
       const edgeTuck = 1.0 - 0.05 * Math.pow(u, 4);
       const radScallop = 1.0 + lobeCos * lappetDepth * 0.35 * lappetZone;
@@ -291,45 +485,7 @@ function evalBellPoint(
         Math.max(0, lobeCos) * H * lappetDepth * 0.28 * lappetZone;
       return { r, y };
     }
-    case 'lotusCalyx': {
-      // 8 sculpted outward-arching botanical lotus petals with recessed inter-petal flutes!
-      const petalN = 8;
-      const petalWave = Math.cos(ang * petalN);
-      const petalShape = Math.pow(Math.max(0, petalWave * 0.5 + 0.5), 1.35);
-      const calyxBase = Math.pow(Math.sin(u * Math.PI * 0.6), 0.72);
-      const petalFlare = 1.0 + (0.26 * petalShape - 0.08) * Math.pow(u, 1.15);
-      const tipCurl = 1.0 + 0.14 * Math.pow(Math.max(0, (u - 0.72) / 0.28), 1.5) * petalShape;
-      const r = Math.max(0.07, calyxBase * petalFlare * tipCurl) * R;
-      // Petals arch upward slightly at tips while notches dip gracefully!
-      const petalLift = (petalShape * 0.18 - 0.06) * H * Math.pow(u, 1.8) * (0.6 + lappetDepth * 2.5);
-      const y = H * (1.0 - Math.pow(u, 1.18)) + petalLift;
-      return { r, y };
-    }
-    case 'starCrown': {
-      // 8-pointed superformula star cross-section with crisp sculptural meridian ridges!
-      const starN = 8;
-      const starAbs = Math.pow(Math.abs(Math.cos((ang * starN) / 2)), 2.2);
-      const starRad = 0.84 + 0.34 * starAbs * Math.pow(Math.sin(u * Math.PI * 0.82), 0.85);
-      const dome = Math.pow(Math.sin(u * Math.PI * 0.58), 0.7);
-      const r = Math.max(0.07, dome * starRad * (1.0 + lobeCos * lappetDepth * 0.35 * lappetZone)) * R;
-      const y =
-        H * (1.0 - Math.pow(u, 1.24)) -
-        (1.0 - starAbs) * H * 0.14 * lappetZone;
-      return { r, y };
-    }
-    case 'orchidMantle': {
-      // 4-fold sculptural orchid hood with deeply pleated undulating lower mantle skirt
-      const hood4 = 1.0 + 0.16 * Math.cos(ang * 4.0) * Math.sin(u * Math.PI * 0.9);
-      const pleats = 1.0 + 0.08 * Math.cos(ang * 12.0 + Math.sin(u * 6.0) * 0.6) * lappetZone;
-      const dome = Math.pow(Math.sin(u * Math.PI * 0.66), 0.74);
-      const flare = 1.0 + 0.16 * Math.pow(Math.max(0, (u - 0.62) / 0.38), 1.4);
-      const r = Math.max(0.07, dome * hood4 * pleats * flare) * R;
-      const skirtWave = Math.sin(ang * 4.0) * 0.12 + Math.cos(ang * 12.0) * 0.06;
-      const y = H * (1.0 - Math.pow(u, 1.12)) + skirtWave * H * lappetZone * (0.8 + lappetDepth * 2.2);
-      return { r, y };
-    }
     case 'flutedCathedral': {
-      // Elongated ovoid comb-jelly cathedral with 8 crisp raised meridian comb-cilia ridges
       const ovoid = Math.sin(u * Math.PI * 0.78);
       const combRidge = 1.0 + 0.11 * Math.pow(Math.cos(ang * 8.0) * 0.5 + 0.5, 4.0) * Math.sin(u * Math.PI);
       const r = Math.max(0.07, Math.pow(Math.max(0.001, ovoid), 0.76) * 1.02 * combRidge) * R;
@@ -337,28 +493,25 @@ function evalBellPoint(
       return { r, y };
     }
     case 'ruffledParasol': {
-      // Wide low baroque parasol canopy with dramatic undulating double-wave brim!
       const canopy = Math.pow(Math.sin(u * Math.PI * 0.54), 0.6);
       const brimFlare = 1.0 + 0.18 * Math.pow(Math.max(0, (u - 0.55) / 0.45), 1.35);
-      const ruffleWave =
-        Math.cos(ang * lappets) * 0.65 + Math.sin(ang * lappets * 2.0) * 0.35;
+      const ruffleWave = Math.cos(ang * lappets) * 0.65 + Math.sin(ang * lappets * 2.0) * 0.35;
       const radMod = 1.0 + ruffleWave * (0.08 + lappetDepth * 0.75) * lappetZone;
       const r = Math.max(0.08, canopy * brimFlare * radMod) * R;
       const yRuffle = ruffleWave * H * (0.14 + lappetDepth * 0.9) * Math.pow(lappetZone, 1.1);
       const y = H * (1.0 - Math.pow(u, 1.42)) + yRuffle;
       return { r, y };
     }
-    case 'nettleDome':
+    case 'scallopedCrystal':
     default: {
-      const primary = Math.pow(Math.sin(u * Math.PI * 0.58), 0.74);
-      const shoulder = 1.0 + 0.07 * Math.sin(u * Math.PI * 1.15);
-      const rimOut = 1.0 + 0.05 * Math.pow(Math.max(0, (u - 0.75) / 0.25), 1.6);
-      const fluteMod = 1.0 + Math.cos(ang * lappets) * 0.024 * Math.sin(u * Math.PI);
-      const radScallop = 1.0 + lobeCos * lappetDepth * 0.55 * lappetZone;
-      const r = Math.max(0.06, primary * shoulder * rimOut * fluteMod * radScallop) * R;
+      // Original Samudra Crystal Crown: sculptural 12-lobe scalloped crystal rim dome
+      const base = evalPolyline(POLY_SCALLOPED, u);
+      const edgeT = u > 0.52 ? (u - 0.52) / 0.48 : 0;
+      const scallop = 1.0 + Math.cos(ang * Math.max(8, lappets)) * (0.06 + lappetDepth * 0.45) * edgeT * edgeT;
+      const r = Math.max(0.07, base * scallop) * R;
       const y =
-        H * (1.0 - Math.pow(u, 1.24)) -
-        Math.max(0, lobeCos) * H * lappetDepth * 0.52 * lappetZone;
+        H * (1.0 - Math.pow(u, 1.24)) +
+        Math.cos(ang * Math.max(8, lappets)) * H * (0.04 + lappetDepth * 0.25) * edgeT * edgeT;
       return { r, y };
     }
   }
@@ -368,14 +521,13 @@ function evalBellPoint(
 
 function evalSubumbrellaOffset(
   variant: InnerBellVariant,
-  t: number, // 0 at outer bell margin -> 1 at manubrium throat
+  t: number,
   ang: number,
   H: number,
   velariumTuck: number,
 ): { radialFrac: number; vaultY: number } {
   switch (variant) {
     case 'concentricFrill': {
-      // Tiered undulating sinusoidal inner diaphragm ripples!
       const frillWave = Math.sin(t * Math.PI * 5.0) * 0.09 * Math.sin(t * Math.PI);
       const radialFrac = Math.max(0.16, (1.0 - t * 0.82) * (1.0 + frillWave));
       const vaultY =
@@ -384,7 +536,6 @@ function evalSubumbrellaOffset(
       return { radialFrac, vaultY };
     }
     case 'velvetCollar': {
-      // Deeply tucked inward-curling tubular velarium shelf
       const tuck = Math.min(0.48, velariumTuck * 1.5);
       const radialFrac = Math.max(0.15, (1.0 - t * 0.84) * (1.0 - tuck * Math.sin(t * Math.PI)));
       const vaultY =
@@ -393,7 +544,6 @@ function evalSubumbrellaOffset(
       return { radialFrac, vaultY };
     }
     case 'emeraldVeils': {
-      // Scalloped hanging subumbrella veil apron cascading down below the bell margin before vaulting up!
       const drapeDrop = Math.sin(Math.min(1, t * 2.1) * Math.PI) * (0.24 + 0.09 * Math.cos(ang * 12.0));
       const radialFrac = Math.max(
         0.16,
@@ -403,7 +553,6 @@ function evalSubumbrellaOffset(
       return { radialFrac, vaultY };
     }
     case 'gastricFlower': {
-      // Arching 8-fluted inner collar framing the blossom core
       const flute = 1.0 + 0.09 * Math.cos(ang * 8.0) * Math.sin(t * Math.PI);
       const radialFrac = Math.max(0.16, (1.0 - t * 0.82) * flute);
       const vaultY =
@@ -413,7 +562,6 @@ function evalSubumbrellaOffset(
       return { radialFrac, vaultY };
     }
     case 'crystallineCore': {
-      // High sleek sheer optical dome vault leaving maximum clarity around the 6-ribbed crystal spire
       const radialFrac = Math.max(0.15, (1.0 - t * 0.84) * (1.0 - velariumTuck * 0.14 * Math.sin(t * Math.PI)));
       const vaultY = Math.pow(t, 0.72) * H * 0.62;
       return { radialFrac, vaultY };
@@ -434,39 +582,34 @@ function evalSubumbrellaOffset(
 
 function evalGonadRadius(
   variant: InnerBellVariant,
-  t: number, // 0 top -> 1 bottom
+  t: number,
   ang: number,
   gonadR: number,
 ): number {
   const sinT = Math.sin(t * Math.PI);
   switch (variant) {
     case 'gastricFlower': {
-      // Dramatic 8-petal open lotus/rosette gastric blossom!
       const env = Math.sin(Math.pow(t, 0.68) * Math.PI) * 0.92 + 0.14 * (1.0 - t);
       const petals8 = 0.72 + 0.52 * Math.pow(Math.cos(ang * 8.0) * 0.5 + 0.5, 1.6) * sinT;
       return Math.max(0.55, gonadR * 1.15 * env * petals8);
     }
     case 'concentricFrill': {
-      // Tiered ringed lantern bell organ
       const tiers = 0.75 + 0.28 * Math.sin(t * Math.PI * 5.0);
       const env = Math.sin(Math.pow(t, 0.72) * Math.PI) * 0.85 + 0.15;
       const ribs = 1.0 + 0.14 * Math.cos(ang * 12.0) * sinT;
       return Math.max(0.55, gonadR * env * tiers * ribs);
     }
     case 'velvetCollar': {
-      // Compact spherical glowing lantern hearth with warm vertical pleats
       const sphere = Math.sin(t * Math.PI);
       const pleats = 1.0 + 0.12 * Math.cos(ang * 10.0) * sphere;
       return Math.max(0.5, gonadR * 0.86 * (0.25 + 0.85 * sphere) * pleats);
     }
     case 'emeraldVeils': {
-      // Wide 6-lobed pleated chalice
       const env = Math.sin(Math.pow(t, 0.8) * Math.PI) * 0.88 + 0.2 * t;
       const lobes6 = 1.0 + 0.34 * Math.cos(ang * 6.0) * sinT;
       return Math.max(0.55, gonadR * 1.08 * env * lobes6);
     }
     case 'crystallineCore': {
-      // Tall sharp 6-ribbed crystal spire lantern
       const spire = Math.pow(Math.sin(t * Math.PI), 0.65) * (1.1 - t * 0.45);
       const crystal6 = 0.72 + 0.46 * Math.pow(Math.abs(Math.cos(ang * 3.0)), 2.0);
       return Math.max(0.45, gonadR * 0.82 * spire * crystal6);
@@ -481,17 +624,18 @@ function evalGonadRadius(
   }
 }
 
+/** Authentic particulate-medusae cubic mass ramp: near-weightless roots -> full silky momentum toward tips */
 function cubicMassRamp(t: number): number {
-  return 0.06 + 0.94 * (t * t * t);
+  return 0.04 + 0.96 * (t * t * t);
 }
 
 /**
- * Biologically accurate asymmetric jellyfish swimming wave:
- * ~34% sharp muscular power contraction followed by ~66% smooth elastic bell refill.
+ * Biologically accurate asymmetric jellyfish jet propulsion wave:
+ * ~34% sharp muscular power contraction (jet ejection) -> ~66% smooth elastic bell refill & glide.
  */
 export function asymmetricMedusaWave(cyclePhase: number): {
-  contraction: number;
-  powerRate: number;
+  contraction: number; // 0 (wide relaxed) -> 1 (narrow fully contracted)
+  powerRate: number;   // instantaneous muscular jet ejection velocity during power stroke
 } {
   const p = ((cyclePhase % 1) + 1) % 1;
   const split = 0.34;
@@ -553,7 +697,7 @@ function createOralCurtainRuntime(
   chain: OralCurtainChain,
   sysPos: Float32Array,
 ): SkinnedCurtainRuntime {
-  const rows = 56;
+  const rows = 58;
   const cols = 11;
   const vertCount = rows * cols;
   const positions = new Float32Array(vertCount * 3);
@@ -659,7 +803,6 @@ function updateOralCurtainRuntime(
     if (_surfNorm.lengthSq() < 1e-8) _surfNorm.set(0, 0, 1);
     else _surfNorm.normalize();
 
-    // Rotate cross-section dynamically for Helical Spirals!
     if (variant === 'helicalSpirals') {
       const helixAng = t * Math.PI * 5.2 - time * 1.15 + phase;
       const cA = Math.cos(helixAng);
@@ -678,31 +821,26 @@ function updateOralCurtainRuntime(
     let widthProfile = (0.55 + 0.65 * rootEase) * Math.pow(Math.max(0.05, 1.0 - t * 0.84), 0.78);
 
     if (variant === 'kelpFronds') {
-      // Broad botanical kelp leaf: swells dramatically at t = 0.35 then tapers into spear leaf
       const leaf = Math.sin(Math.pow(t, 0.75) * Math.PI);
       const scallop = 1.0 + 0.24 * Math.sin(t * 24.0 + phase) * leaf;
       widthProfile = (0.38 + 1.38 * leaf) * scallop;
     } else if (variant === 'cauliflowerClusters') {
-      // Compact thick multi-lobed rhizostome bouquet clusters
       const cluster = 0.72 + 0.48 * Math.abs(Math.sin(t * 14.0 + phase));
       widthProfile = (0.5 + 0.95 * Math.sin(Math.min(1, t * 1.1) * Math.PI)) * cluster;
     } else if (variant === 'petalCalyx') {
-      // Wide cupped tulip-like petals near the bell, sweeping gracefully inward
       const cup = Math.sin(Math.pow(t, 0.62) * Math.PI);
       widthProfile = 0.45 + 1.55 * cup;
     } else if (variant === 'frilledLace') {
-      // Extra-wide bridal veil lace ribbons
       widthProfile = (0.68 + 0.95 * rootEase) * Math.pow(Math.max(0.06, 1.0 - t * 0.78), 0.72);
     } else if (variant === 'helicalSpirals') {
-      // Sleek corkscrewing double-helix vane
       widthProfile = (0.48 + 0.58 * rootEase) * Math.pow(Math.max(0.08, 1.0 - t * 0.8), 0.82);
     }
 
     const spanW = Math.max(0.55, rawW * widthProfile);
     const envelope = Math.sin(Math.min(1, t * 1.06) * Math.PI) * (0.35 + 0.65 * rootEase);
-    const w1 = Math.sin(t * 28.0 - time * 2.2 + phase);
-    const w2 = Math.cos(t * 58.0 - time * 3.1 + phase * 1.9);
-    const w3 = Math.sin(t * 116.0 - time * 4.2 + phase * 2.7);
+    const w1 = Math.sin(t * 28.0 - time * 2.5 + phase);
+    const w2 = Math.cos(t * 58.0 - time * 3.4 + phase * 1.9);
+    const w3 = Math.sin(t * 116.0 - time * 4.5 + phase * 2.7);
 
     for (let c = 0; c < cols; c++) {
       const u = c / (cols - 1);
@@ -721,23 +859,19 @@ function updateOralCurtainRuntime(
       let vertRipple = Math.pow(absS, 2.0) * w2 * spanW * 0.12 * ruffleAmp * envelope;
 
       if (variant === 'kelpFronds') {
-        // Gentle long-wavelength botanical leaf undulation + strong raised midrib spine
         edgeBuckle = Math.pow(absS, 1.4) * w1 * spanW * 0.32 * ruffleAmp * envelope;
         gutterArch = Math.exp(-absS * absS * 6.0) * spanW * 0.28;
         vertRipple = Math.pow(absS, 1.8) * w1 * spanW * 0.08 * envelope;
       } else if (variant === 'cauliflowerClusters') {
-        // Deep sculpted 3D pleated cauliflower bud rosettes across the entire width!
         const budWave = Math.sin(s * Math.PI * 3.5 + t * 22.0) * Math.cos(t * 32.0 + phase);
         crossWidth = s * spanW * (1.0 + 0.28 * budWave);
         edgeBuckle = (budWave * 0.65 + w2 * 0.35) * spanW * 0.68 * ruffleAmp * envelope;
         gutterArch = (1.0 - absS) * spanW * 0.35;
       } else if (variant === 'petalCalyx') {
-        // Deep smooth concave botanical petal cup
         edgeBuckle = Math.pow(absS, 2.2) * w1 * spanW * 0.2 * ruffleAmp * envelope;
         gutterArch = (1.0 - absS * absS) * spanW * 0.52 * envelope;
         vertRipple = 0;
       } else if (variant === 'frilledLace') {
-        // Intense high-frequency Victorian lace buckling
         edgeBuckle =
           Math.pow(absS, 1.55) *
           (w1 * 0.38 + w2 * 0.42 + w3 * 0.34) *
@@ -747,7 +881,6 @@ function updateOralCurtainRuntime(
           envelope;
         vertRipple = Math.pow(absS, 1.7) * (w2 + w3 * 0.6) * spanW * 0.18 * ruffleAmp * envelope;
       } else if (variant === 'helicalSpirals') {
-        // Sculptural ribbon corkscrew flare
         edgeBuckle = Math.pow(absS, 1.8) * w2 * spanW * 0.28 * ruffleAmp * envelope;
         gutterArch = (1.0 - absS * absS) * spanW * 0.22;
       }
@@ -788,7 +921,7 @@ function createTailRuntime(
 ): SkinnedTailRuntime {
   const mode: 'ribbon' | 'tube' =
     chain.variant === 'spiralFilament' || chain.variant === 'lanternChain' ? 'tube' : 'ribbon';
-  const rows = mode === 'tube' ? 62 : 58;
+  const rows = mode === 'tube' ? 66 : 60;
   const cols = mode === 'tube' ? 8 : 9;
   const stride = mode === 'tube' ? cols + 1 : cols;
   const vertCount = rows * stride;
@@ -906,11 +1039,10 @@ function updateTailRuntime(
     }
 
     if (mode === 'tube') {
-      // Helical centerline offset for Whip Helix tail!
       if (chain.variant === 'spiralFilament') {
         const spiralEnv = Math.sin(Math.min(1, t * 1.05) * Math.PI) * Math.pow(t, 0.55);
         const coilR = (2.8 + 2.2 * t) * scale * spiralEnv;
-        const coilAng = t * Math.PI * 9.5 - time * 2.4;
+        const coilAng = t * Math.PI * 9.5 - time * 2.6;
         cx += (_norm.x * Math.cos(coilAng) + _binorm.x * Math.sin(coilAng)) * coilR;
         cy += (_norm.y * Math.cos(coilAng) + _binorm.y * Math.sin(coilAng)) * coilR;
         cz += (_norm.z * Math.cos(coilAng) + _binorm.z * Math.sin(coilAng)) * coilR;
@@ -918,14 +1050,12 @@ function updateTailRuntime(
 
       let r = 0.5 * scale;
       if (chain.variant === 'lanternChain') {
-        // Sculpted photophore lantern bladders strung along a delicate glowing filament!
         const cord = (0.24 * (1.0 - t * 0.55) + 0.08) * scale;
         const lanternWave = Math.pow(Math.max(0, Math.sin(t * Math.PI * 12.0)), 6.0);
         const lanternEnv = Math.min(1, t / 0.08) * (1.0 - t * 0.35);
         const lanternBulb = lanternWave * 1.85 * scale * lanternEnv;
         r = cord + lanternBulb;
       } else {
-        // Whip Helix: sculpted basal root tapering smoothly into glowing coil
         const rootSwell = Math.exp(-Math.pow((t - 0.03) / 0.045, 2)) * 0.65 * scale;
         r = (0.58 * Math.pow(Math.max(0.08, 1.0 - t * 0.85), 0.72) + 0.1) * scale + rootSwell;
       }
@@ -946,11 +1076,10 @@ function updateTailRuntime(
         normals[vIdx + 2] = _vNorm.z;
       }
     } else {
-      // Ribbon tail modes: Comet Veil, Siphonophore Plume, or Tri-Ribbon Train
       const twistAng =
         chain.variant === 'siphonPlume'
-          ? t * Math.PI * 1.8 - time * 0.6
-          : t * Math.PI * 2.4 - time * 0.85 + phase;
+          ? t * Math.PI * 1.8 - time * 0.75
+          : t * Math.PI * 2.4 - time * 0.95 + phase;
       const cA = Math.cos(twistAng);
       const sA = Math.sin(twistAng);
       _edgeVec.set(
@@ -969,19 +1098,16 @@ function updateTailRuntime(
       let halfW = 3.2 * scale * (0.4 + 0.85 * rootEase) * tipTaper;
 
       if (chain.variant === 'siphonPlume') {
-        // Feathered bilateral siphonophore bracts fanning rhythmically along central spine!
         const feather = 0.28 + 0.92 * Math.pow(Math.abs(Math.sin(t * Math.PI * 16.0)), 1.5);
         halfW = 4.6 * scale * Math.sin(Math.pow(t, 0.7) * Math.PI) * feather + 0.45 * scale;
       } else if (chain.variant === 'ribbonTassels') {
-        // Sleek braided streamer ribbons
         halfW = 1.95 * scale * (0.45 + 0.7 * rootEase) * tipTaper;
       } else {
-        // Comet Veil: sweeping broad translucent axial comet tail with gentle twin fin flare
         halfW = 3.8 * scale * (0.42 + 0.92 * Math.sin(Math.pow(t, 0.72) * Math.PI)) * (0.35 + 0.65 * tipTaper);
       }
 
-      const waveA = Math.sin(t * 22.0 - time * 2.4 + phase);
-      const waveB = Math.cos(t * 48.0 - time * 3.2 + phase * 1.4);
+      const waveA = Math.sin(t * 22.0 - time * 2.6 + phase);
+      const waveB = Math.cos(t * 48.0 - time * 3.4 + phase * 1.4);
 
       for (let c = 0; c < cols; c++) {
         const s = (c / (cols - 1)) * 2.0 - 1.0;
@@ -1020,7 +1146,7 @@ function createTentacleRuntime(
   chain: TentacleStrandChain,
   sysPos: Float32Array,
 ): SkinnedTentacleRuntime {
-  const rings = chain.variant === 'crystalTendrils' || chain.variant === 'articulatedSpines' ? 52 : 44;
+  const rings = 56;
   const radialSegs = 7;
   const vertCount = rings * (radialSegs + 1);
   const positions = new Float32Array(vertCount * 3);
@@ -1138,11 +1264,10 @@ function updateTentacleRuntime(
 
     const t = i / (rings - 1);
 
-    // Crystal Tendrils: graceful corkscrewing helical tip curls over lower 55%!
     if (variant === 'crystalTendrils' && t > 0.35) {
       const curlT = (t - 0.35) / 0.65;
-      const curlR = (0.35 + 1.15 * curlT) * Math.sin(curlT * Math.PI * 0.85);
-      const curlAng = curlT * Math.PI * 8.0 + chain.strandIndex * 1.1 - time * 1.6;
+      const curlR = (0.35 + 1.25 * curlT) * Math.sin(curlT * Math.PI * 0.85);
+      const curlAng = curlT * Math.PI * 8.0 + chain.strandIndex * 1.1 - time * 1.8;
       cx += (_norm.x * Math.cos(curlAng) + _binorm.x * Math.sin(curlAng)) * curlR;
       cy += (_norm.y * Math.cos(curlAng) + _binorm.y * Math.sin(curlAng)) * curlR;
       cz += (_norm.z * Math.cos(curlAng) + _binorm.z * Math.sin(curlAng)) * curlR;
@@ -1153,7 +1278,6 @@ function updateTentacleRuntime(
     let twistAng = 0;
 
     if (variant === 'bulbAnchors') {
-      // Heavy tear-drop basal pedalia bulbs + muscular tapered stalks + glowing terminal lure bulbs!
       const bigPedalia =
         Math.exp(-Math.pow((t - 0.04) / 0.045, 2)) * chain.baseRadius * 3.1 * chain.pedaliaSize;
       const tipLure =
@@ -1161,24 +1285,20 @@ function updateTentacleRuntime(
       const stalk = chain.baseRadius * (1.15 - Math.pow(t, 0.5) * 0.72) + chain.tipRadius;
       rX = rY = Math.max(0.05, stalk + bigPedalia + tipLure);
     } else if (variant === 'crystalTendrils') {
-      // Hair-fine gossamer filaments with subtle glassy root collar
       const pedalia = Math.exp(-Math.pow((t - 0.02) / 0.028, 2)) * chain.baseRadius * 1.1 * chain.pedaliaSize;
       const fine = chain.baseRadius * 0.58 * (1.0 - Math.pow(t, 0.5) * 0.76) + 0.032;
       rX = rY = Math.max(0.03, fine + pedalia);
     } else if (variant === 'ribbonWhiskers') {
-      // Flattened sinusoidal twisting silk ribbon-band tentacles!
       const ribbonBase = chain.baseRadius * (1.25 - t * 0.75) + chain.tipRadius;
       rX = Math.max(0.08, ribbonBase * 3.1);
       rY = Math.max(0.03, ribbonBase * 0.42);
-      twistAng = t * Math.PI * 5.0 - time * 1.4 + chain.strandIndex * 0.9;
+      twistAng = t * Math.PI * 5.0 - time * 1.6 + chain.strandIndex * 0.9;
     } else if (variant === 'curtainVeil') {
-      // Dense sheer ribbon fringe forming a continuous shimmering marginal skirt
       const skirtBase = chain.baseRadius * (1.05 - t * 0.7) + 0.04;
       rX = Math.max(0.07, skirtBase * 2.35);
       rY = Math.max(0.03, skirtBase * 0.36);
-      twistAng = Math.sin(t * 9.0 + chain.strandIndex * 0.5 - time * 1.1) * 0.6;
+      twistAng = Math.sin(t * 9.0 + chain.strandIndex * 0.5 - time * 1.2) * 0.6;
     } else if (variant === 'articulatedSpines') {
-      // Segmented bamboo-like rhythmic photophore nodal collars!
       const stalk = chain.baseRadius * (1.0 - t * 0.64) + 0.055;
       const pedalia = Math.exp(-Math.pow((t - 0.025) / 0.035, 2)) * chain.baseRadius * 1.8 * chain.pedaliaSize;
       const nodeRing =
@@ -1189,7 +1309,6 @@ function updateTentacleRuntime(
         (1.0 - t * 0.35);
       rX = rY = Math.max(0.04, stalk + pedalia + nodeRing);
     } else {
-      // Classic beadedFilaments: pedalia bulb + exponential taper + periodic nematocyst pearl beads
       const pedaliaEnvelope =
         Math.exp(-Math.pow((t - 0.025) / 0.034, 2)) * chain.baseRadius * 1.75 * chain.pedaliaSize;
       const baseTaper = chain.baseRadius * (1.0 - Math.pow(t, 0.55) * 0.78) + chain.tipRadius;
@@ -1214,7 +1333,6 @@ function updateTentacleRuntime(
         .addScaledVector(_norm, rx)
         .addScaledVector(_binorm, ry);
 
-      // Analytical elliptical normal
       const nxL = Math.cos(ang) / Math.max(0.01, rX);
       const nyL = Math.sin(ang) / Math.max(0.01, rY);
       const nrx = nxL * cosTw - nyL * sinTw;
@@ -1241,9 +1359,8 @@ function updateTentacleRuntime(
 }
 
 /**
- * Build one unified, fully modular Particulate.js hydrostatic organism:
- * Spine -> Modular Outer Bell -> Continuous Modular Inner Bell & Gonad Core ->
- * Modular Oral Arms -> Modular Central Tail -> Modular Marginal Tentacles.
+ * Build one unified, fully modular Particulate.js hydrostatic organism with
+ * particulate-medusae-grade compliant jet propulsion & free-flowing appendages.
  */
 export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData {
   const verts: number[] = [];
@@ -1272,12 +1389,12 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     return idx;
   };
 
-  // ── 1. FLOATING ELASTIC CORE SPINE ──
-  const posTop = yOffset + H * 1.15;
+  // ── 1. FLOATING ELASTIC CORE SPINE (Faithful to particulate-medusae) ──
+  const posTop = yOffset + H * 1.18;
   const posMid = yOffset + H * 0.25;
-  const posBottom = yOffset - H * 0.55;
-  const posTail = yOffset - Math.max(anatomy.oralArmLength, anatomy.tailLength) * 1.15;
-  const posTentacle = yOffset - anatomy.tentacleLength * 1.2;
+  const posBottom = yOffset - H * 0.65;
+  const posTail = yOffset - Math.max(anatomy.oralArmLength, anatomy.tailLength) * 1.2;
+  const posTentacle = yOffset - anatomy.tentacleLength * 1.25;
 
   const pinTop = pushVert(0, posTop, 0, 0.5, 0, 0);
   const pinMid = pushVert(0, posMid, 0, 0.5, 0.5, 0);
@@ -1285,19 +1402,22 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
   const pinTail = pushVert(0, posTail, 0, 0.5, 1, 0);
   const pinTentacle = pushVert(0, posTentacle, 0, 0.5, 1, 0);
 
-  const indexTop = pushVert(0, yOffset + H, 0, 0.5, 0, 0.85);
-  const indexMid = pushVert(0, yOffset + H * 0.38, 0, 0.5, 0.5, 0.85);
-  const indexBottom = pushVert(0, yOffset - H * 0.12, 0, 0.5, 1, 0.85);
+  // Floating spine particles glide freely along the central vertical axis during jet thrust!
+  const indexTop = pushVert(0, yOffset + H, 0, 0.5, 0, 1.0);
+  const indexMid = pushVert(0, yOffset + H * 0.38, 0, 0.5, 0.5, 1.0);
+  const indexBottom = pushVert(0, yOffset - H * 0.12, 0, 0.5, 1, 1.0);
 
   queuedConstraints.push(
-    Particulate.DistanceConstraint.create([H * 0.05, H * 0.42], [pinTop, indexTop]),
-    Particulate.DistanceConstraint.create([H * 0.48, H * 0.78], [indexTop, indexMid]),
-    Particulate.DistanceConstraint.create([H * 0.35, H * 0.68], [indexMid, indexBottom]),
-    Particulate.DistanceConstraint.create([H * 0.08, H * 0.55], [pinBottom, indexBottom]),
+    Particulate.DistanceConstraint.create([0, H * 0.52], [pinTop, indexTop]),
+    Particulate.DistanceConstraint.create([H * 0.45, H * 0.78], [indexTop, indexMid]),
+    Particulate.DistanceConstraint.create([H * 0.35, H * 0.72], [indexMid, indexBottom]),
+    Particulate.DistanceConstraint.create([0, H * 0.6], [pinBottom, indexBottom]),
     Particulate.AxisConstraint.create(pinTop, pinBottom, [indexTop, indexMid, indexBottom]),
   );
 
-  // ── 2. MODULAR OUTER EXUMBRELLA BELL (8 DISTINCT 3D TOPOLOGIES) ──
+  // ── 2. MODULAR OUTER EXUMBRELLA BELL (10 SCULPTURAL SAMUDRA FORMS) ──
+  // Uses particulate-medusae's compliant meridional & cross-chord springs (NO rigid shear locking!)
+  // so the entire dome pumps, elongates, and billows as a living muscular hydrofoil.
   const bellRibs: BellRib[] = [];
   const stepAng = (Math.PI * 2) / segments;
   const lappets = Math.max(4, Math.round(anatomy.lappetCount));
@@ -1305,7 +1425,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
   for (let r = 0; r < bellRibCount; r++) {
     const t = (r + 1) / bellRibCount;
     const start = verts.length / 3;
-    const vertWeight = 0.68 - 0.22 * t;
+    const vertWeight = 0.85 - 0.25 * t;
     let avgR = 0;
 
     for (let s = 0; s < segments; s++) {
@@ -1324,8 +1444,8 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     }
     avgR /= segments;
 
-    const compMin = 0.92 - 0.2 * t;
-    const compMax = 1.04 + 0.04 * t;
+    const compMin = 0.88 - 0.16 * t;
+    const compMax = 1.03 + 0.04 * t;
     const outerLoop: ScalableConstraint[] = [];
     for (let s = 0; s < segments; s++) {
       const a = start + s;
@@ -1337,26 +1457,28 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       if (r % 3 === 0) xrayLinks.push(a, b);
     }
 
+    // Internal triangular cross-chords (matches particulate-medusae createInnerRib)
     const innerChords: ScalableConstraint[] = [];
     const chordStep = Math.floor(segments / 3);
     for (let s = 0; s < segments; s += 2) {
       const a = start + s;
       const b = start + ((s + chordStep) % segments);
       const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-      const c = Particulate.DistanceConstraint.create([d * 0.78, d * 1.03], [a, b]);
-      innerChords.push({ constraint: c, restMin: d * 0.78, restMax: d * 1.03 });
+      const c = Particulate.DistanceConstraint.create([d * 0.78, d * 1.02], [a, b]);
+      innerChords.push({ constraint: c, restMin: d * 0.78, restMax: d * 1.02 });
       queuedConstraints.push(c);
     }
 
+    // Soft spine spokes ONLY on apex crown (r === 0) and bottom margin (matching Medusae.js!)
     const spineSpokes: ScalableConstraint[] = [];
-    if (r === 0 || r === 1) {
+    if (r === 0) {
       for (let s = 0; s < segments; s += 2) {
         const vIdx = start + s;
         const d = Math.max(0.1, Particulate.Vec3.distance(verts, indexTop, vIdx));
-        const c = Particulate.DistanceConstraint.create([d * 0.84, d * 1.08], [indexTop, vIdx]);
-        spineSpokes.push({ constraint: c, restMin: d * 0.84, restMax: d * 1.08 });
+        const c = Particulate.DistanceConstraint.create([d * 0.75, d * 1.15], [indexTop, vIdx]);
+        spineSpokes.push({ constraint: c, restMin: d * 0.75, restMax: d * 1.15 });
         queuedConstraints.push(c);
-        if (r === 0) xrayLinks.push(indexTop, vIdx);
+        xrayLinks.push(indexTop, vIdx);
       }
     }
 
@@ -1371,14 +1493,9 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
         const a = prevStart + s;
         const b = start + s;
         const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.72, d * 1.04], [a, b]));
+        // Particulate-medusae generous [0.54, 1.02] meridional skin slack lets bell visibly elongate & squash!
+        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.54, d * 1.02], [a, b]));
         if (s % 4 === 0) xrayLinks.push(a, b);
-
-        if (r < bellRibCount * 0.65 && s % 2 === 0) {
-          const diagB = start + ((s + (r % 2 === 0 ? 1 : segments - 1)) % segments);
-          const dDiag = Math.max(0.05, Particulate.Vec3.distance(verts, a, diagB));
-          queuedConstraints.push(Particulate.DistanceConstraint.create([dDiag * 0.82, dDiag * 1.08], [a, diagB]));
-        }
 
         const nextS = (s + 1) % segments;
         const a2 = prevStart + nextS;
@@ -1390,7 +1507,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     bellRibs.push({ start, yFrac: t, baseRadius: avgR, outerLoop, innerChords, spineSpokes });
   }
 
-  // ── 3. CONTINUOUS MODULAR INNER BELL / SUBUMBRELLA COLLAR (6 DISTINCT TOPOLOGIES) ──
+  // ── 3. CONTINUOUS MODULAR INNER BELL / SUBUMBRELLA COLLAR ──
   const subRibs: BellRib[] = [];
   const marginRib = bellRibs[bellRibCount - 1];
 
@@ -1418,7 +1535,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       const pz = mz * radialFrac;
       const py = my + vaultY;
       avgR += Math.hypot(px, pz);
-      pushVert(px, py, pz, s / segments, t, 0.45 + 0.12 * t);
+      pushVert(px, py, pz, s / segments, t, 0.55 + 0.15 * t);
     }
     avgR /= segments;
 
@@ -1427,8 +1544,8 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       const a = start + s;
       const b = start + ((s + 1) % segments);
       const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-      const c = Particulate.DistanceConstraint.create([d * 0.74, d * 1.12], [a, b]);
-      outerLoop.push({ constraint: c, restMin: d * 0.74, restMax: d * 1.12 });
+      const c = Particulate.DistanceConstraint.create([d * 0.72, d * 1.15], [a, b]);
+      outerLoop.push({ constraint: c, restMin: d * 0.72, restMax: d * 1.15 });
       queuedConstraints.push(c);
     }
 
@@ -1438,8 +1555,8 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       const a = start + s;
       const b = start + ((s + chordStep) % segments);
       const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-      const c = Particulate.DistanceConstraint.create([d * 0.78, d * 1.06], [a, b]);
-      innerChords.push({ constraint: c, restMin: d * 0.78, restMax: d * 1.06 });
+      const c = Particulate.DistanceConstraint.create([d * 0.76, d * 1.06], [a, b]);
+      innerChords.push({ constraint: c, restMin: d * 0.76, restMax: d * 1.06 });
       queuedConstraints.push(c);
     }
 
@@ -1448,8 +1565,8 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       for (let s = 0; s < segments; s += 2) {
         const vIdx = start + s;
         const d = Math.max(0.1, Particulate.Vec3.distance(verts, indexMid, vIdx));
-        const c = Particulate.DistanceConstraint.create([d * 0.78, d * 1.12], [indexMid, vIdx]);
-        spineSpokes.push({ constraint: c, restMin: d * 0.78, restMax: d * 1.12 });
+        const c = Particulate.DistanceConstraint.create([d * 0.76, d * 1.12], [indexMid, vIdx]);
+        spineSpokes.push({ constraint: c, restMin: d * 0.76, restMax: d * 1.12 });
         queuedConstraints.push(c);
       }
     }
@@ -1459,7 +1576,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       const a = prevStart + s;
       const b = start + s;
       const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-      queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.75, d * 1.08], [a, b]));
+      queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.55, d * 1.05], [a, b]));
 
       const nextS = (s + 1) % segments;
       const a2 = prevStart + nextS;
@@ -1481,7 +1598,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     H *
     (anatomy.innerBellVariant === 'crystallineCore' ? 0.68 : 0.52) *
     (0.75 + 0.35 * anatomy.gonadFullness);
-  const gonadR = R * 0.42 * (0.75 + 0.35 * anatomy.gonadFullness);
+  const gonadR = R * 0.4 * (0.75 + 0.35 * anatomy.gonadFullness);
   const gonadTopY = yOffset + H * 0.76;
   const gonadRingStarts: number[] = [];
 
@@ -1494,22 +1611,22 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     for (let gs = 0; gs < gonadSegs; gs++) {
       const ang = (gs / gonadSegs) * Math.PI * 2;
       const rad = evalGonadRadius(anatomy.innerBellVariant, t, ang, gonadR);
-      pushVert(Math.cos(ang) * rad, py, Math.sin(ang) * rad, gs / gonadSegs, t, 0.42);
+      pushVert(Math.cos(ang) * rad, py, Math.sin(ang) * rad, gs / gonadSegs, t, 0.5);
     }
 
     for (let gs = 0; gs < gonadSegs; gs++) {
       const a = start + gs;
       const b = start + ((gs + 1) % gonadSegs);
       const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-      const c = Particulate.DistanceConstraint.create([d * 0.84, d * 1.12], [a, b]);
-      gonadConstraints.push({ constraint: c, restMin: d * 0.84, restMax: d * 1.12 });
+      const c = Particulate.DistanceConstraint.create([d * 0.82, d * 1.12], [a, b]);
+      gonadConstraints.push({ constraint: c, restMin: d * 0.82, restMax: d * 1.12 });
       queuedConstraints.push(c);
 
       if (gs % 3 === 0) {
         const anchorSpine = t < 0.45 ? indexTop : indexMid;
         const ds = Math.max(0.1, Particulate.Vec3.distance(verts, anchorSpine, a));
-        const cs = Particulate.DistanceConstraint.create([ds * 0.85, ds * 1.12], [anchorSpine, a]);
-        gonadConstraints.push({ constraint: cs, restMin: ds * 0.85, restMax: ds * 1.12 });
+        const cs = Particulate.DistanceConstraint.create([ds * 0.82, ds * 1.14], [anchorSpine, a]);
+        gonadConstraints.push({ constraint: cs, restMin: ds * 0.82, restMax: ds * 1.14 });
         queuedConstraints.push(cs);
       }
     }
@@ -1520,7 +1637,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
         const a = prevStart + gs;
         const b = start + gs;
         const d = Math.max(0.05, Particulate.Vec3.distance(verts, a, b));
-        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.84, d * 1.12], [a, b]));
+        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.8, d * 1.12], [a, b]));
         const nextGs = (gs + 1) % gonadSegs;
         gonadFaces.push(a, prevStart + nextGs, start + nextGs, a, start + nextGs, b);
       }
@@ -1529,14 +1646,14 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
 
   const gonadEnd = verts.length / 3;
 
-  // ── 5. MODULAR ORAL ARMS (ANCHORED DIRECTLY TO MANUBRIUM THROAT) ──
+  // ── 5. FLUID MODULAR ORAL ARMS (PARTICULATE-MEDUSAE COMPLIANT SILK CHAINS) ──
   const oralStart = verts.length / 3;
   const oralChains: OralCurtainChain[] = [];
   const manubriumRib = subRibs[subRibCount - 1];
 
   if (anatomy.oralArmsVariant !== 'none') {
     const armCount = Math.max(2, Math.min(8, Math.round(anatomy.oralArmCount)));
-    const armNodes = 22;
+    const armNodes = 26;
     const lenMul =
       anatomy.oralArmsVariant === 'cauliflowerClusters'
         ? 0.68
@@ -1568,15 +1685,15 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
 
       for (let s = 1; s <= armNodes; s++) {
         const t = s / armNodes;
-        const twist = t * Math.PI * 1.15 + a * 0.9;
+        const twist = t * Math.PI * 1.2 + a * 0.9;
         const radialFlare =
           anatomy.oralArmsVariant === 'petalCalyx'
             ? 5.2 * Math.sin(t * Math.PI * 0.9)
             : anatomy.oralArmsVariant === 'cauliflowerClusters'
               ? 3.2 * Math.sin(t * Math.PI)
-              : 1.6 * Math.sin(t * Math.PI);
-        const sway = Math.sin(t * Math.PI * 1.6 + a * 1.57) * 1.8 * t;
-        const w = baseWidth * (1.0 - t * 0.62);
+              : 1.8 * Math.sin(t * Math.PI);
+        const sway = Math.sin(t * Math.PI * 1.8 + a * 1.57) * 2.4 * t;
+        const w = baseWidth * (1.0 - t * 0.6);
 
         const cx = rmx + rx * radialFlare + tx * sway;
         const cy = rmy - s * stepLen;
@@ -1585,7 +1702,7 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
         const ox = cx + (rx * Math.cos(twist) + tx * Math.sin(twist)) * w;
         const oz = cz + (rz * Math.cos(twist) + tz * Math.sin(twist)) * w;
 
-        const wgt = cubicMassRamp(t) * 0.72;
+        const wgt = cubicMassRamp(t) * 0.85;
         const mIdx = pushVert(cx, cy, cz, 0.5, t, wgt);
         const oIdx = pushVert(ox, cy, oz, 1.0, t, wgt * 0.95);
         midribIndices.push(mIdx);
@@ -1601,21 +1718,14 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
         const dW = Math.max(0.1, Particulate.Vec3.distance(verts, mCurr, oCurr));
         const dM = Math.max(0.1, Particulate.Vec3.distance(verts, mPrev, mCurr));
         const dO = Math.max(0.1, Particulate.Vec3.distance(verts, oPrev, oCurr));
-        const dDiag = Math.max(0.1, Particulate.Vec3.distance(verts, mPrev, oCurr));
 
+        // Pure particulate-medusae compliant silk ribbon constraints (NO rigid 2-hop bending locks!)
         queuedConstraints.push(
-          Particulate.DistanceConstraint.create([dW * 0.84, dW * 1.14], [mCurr, oCurr]),
-          Particulate.DistanceConstraint.create([dM * 0.88, dM * 1.08], [mPrev, mCurr]),
-          Particulate.DistanceConstraint.create([dO * 0.86, dO * 1.18], [oPrev, oCurr]),
-          Particulate.DistanceConstraint.create([dDiag * 0.84, dDiag * 1.16], [mPrev, oCurr]),
+          Particulate.DistanceConstraint.create([dW * 0.78, dW * 1.18], [mCurr, oCurr]),
+          Particulate.DistanceConstraint.create([dM * 0.52, dM * 1.02], [mPrev, mCurr]),
+          Particulate.DistanceConstraint.create([dO * 0.52, dO * 1.38], [oPrev, oCurr]),
         );
         xrayLinks.push(mPrev, mCurr);
-
-        if (s >= 2) {
-          const mPrev2 = midribIndices[s - 2];
-          const d2 = Math.max(0.1, Particulate.Vec3.distance(verts, mPrev2, mCurr));
-          queuedConstraints.push(Particulate.DistanceConstraint.create([d2 * 0.78, d2 * 1.14], [mPrev2, mCurr]));
-        }
       }
 
       oralChains.push({
@@ -1632,16 +1742,15 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
 
   const oralEnd = verts.length / 3;
 
-  // ── 6. MODULAR CENTRAL TAIL / AXIAL TRAILING TRAIN (5 DISTINCT TOPOLOGIES) ──
+  // ── 6. FLUID MODULAR CENTRAL TAIL (ZERO STIFF BEND RODS!) ──
   const tailStart = verts.length / 3;
   const tailChains: TailStrandChain[] = [];
 
   if (anatomy.tailVariant !== 'none') {
     const strandTotal = anatomy.tailVariant === 'ribbonTassels' ? 3 : 1;
-    const tailNodes = 26;
+    const tailNodes = 32;
 
     for (let ti = 0; ti < strandTotal; ti++) {
-      // Anchor directly onto the central manubrium throat ring or floating central spine!
       const anchorSeg = Math.floor((ti / strandTotal) * segments) % segments;
       const rootIdx = strandTotal === 1 ? indexBottom : manubriumRib.start + anchorSeg;
       const rx0 = verts[rootIdx * 3];
@@ -1655,36 +1764,22 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
 
       for (let s = 1; s <= tailNodes; s++) {
         const t = s / tailNodes;
-        const braidR = strandTotal === 3 ? (1.4 + 1.1 * Math.sin(t * Math.PI)) : 0.65 * Math.sin(t * Math.PI);
-        const swirl = t * Math.PI * 2.2 + angOff;
+        const braidR = strandTotal === 3 ? 1.5 + 1.2 * Math.sin(t * Math.PI) : 0.9 * Math.sin(t * Math.PI);
+        const swirl = t * Math.PI * 2.4 + angOff;
         const px = rx0 * (1.0 - t * 0.6) + Math.cos(swirl) * braidR;
         const py = ry0 - s * stepLen;
         const pz = rz0 * (1.0 - t * 0.6) + Math.sin(swirl) * braidR;
-        const idx = pushVert(px, py, pz, 0.5, t, cubicMassRamp(t) * 0.92);
+        const idx = pushVert(px, py, pz, 0.5, t, cubicMassRamp(t) * 1.05);
         nodeIndices.push(idx);
       }
-
-      // Brace first axial node softly to opposite manubrium collar vertices so tail emerges organically
-      const braceA = manubriumRib.start + (anchorSeg % segments);
-      const braceB = manubriumRib.start + ((anchorSeg + Math.floor(segments / 2)) % segments);
-      const dBA = Math.max(0.1, Particulate.Vec3.distance(verts, braceA, nodeIndices[1]));
-      const dBB = Math.max(0.1, Particulate.Vec3.distance(verts, braceB, nodeIndices[1]));
-      queuedConstraints.push(
-        Particulate.DistanceConstraint.create([dBA * 0.82, dBA * 1.16], [braceA, nodeIndices[1]]),
-        Particulate.DistanceConstraint.create([dBB * 0.82, dBB * 1.16], [braceB, nodeIndices[1]]),
-      );
 
       for (let s = 1; s < nodeIndices.length; s++) {
         const a = nodeIndices[s - 1];
         const b = nodeIndices[s];
         const d = Math.max(0.1, Particulate.Vec3.distance(verts, a, b));
-        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.88, d * 1.08], [a, b]));
+        // Particulate-medusae [0.55, 1.0] slack chain lets waves whip gracefully all the way down!
+        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.55, d * 1.0], [a, b]));
         xrayLinks.push(a, b);
-        if (s >= 2) {
-          const prev2 = nodeIndices[s - 2];
-          const d2 = Math.max(0.1, Particulate.Vec3.distance(verts, prev2, b));
-          queuedConstraints.push(Particulate.DistanceConstraint.create([d2 * 0.78, d2 * 1.16], [prev2, b]));
-        }
       }
 
       tailChains.push({
@@ -1699,14 +1794,16 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
 
   const tailEnd = verts.length / 3;
 
-  // ── 7. MODULAR MARGINAL TENTACLES (6 DISTINCT TOPOLOGIES SOCKETED INTO SUBUMBRELLA) ──
+  // ── 7. ULTRA-FLUID MARGINAL TENTACLES (EXACT PARTICULATE-MEDUSAE CHAIN PHYSICS!) ──
+  // High-resolution 34-node flexible chains with ZERO 2-hop rod braces and ZERO root-angle locks
+  // so every bell contraction cascades freely as a traveling whip-wave all the way to the tips!
   const tentacleStart = verts.length / 3;
   const tentacleChains: TentacleStrandChain[] = [];
 
   if (anatomy.tentacleVariant !== 'none') {
     const minStrands = anatomy.tentacleVariant === 'curtainVeil' ? 36 : 4;
-    const strandCount = Math.max(minStrands, Math.min(48, Math.round(anatomy.tentacleCount)));
-    const strandNodes = 22;
+    const strandCount = Math.max(minStrands, Math.min(44, Math.round(anatomy.tentacleCount)));
+    const strandNodes = 34;
 
     for (let i = 0; i < strandCount; i++) {
       const ringChoice = i % 2;
@@ -1714,8 +1811,6 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       const segFloat = ((i + ringChoice * 0.35) / strandCount) * segments;
       const segIdx = Math.floor(segFloat) % segments;
       const rootIdx = attachRib.start + segIdx;
-      const rootAdjA = attachRib.start + ((segIdx + 1) % segments);
-      const rootAdjB = attachRib.start + ((segIdx + segments - 1) % segments);
 
       const bx = verts[rootIdx * 3];
       const by = verts[rootIdx * 3 + 1];
@@ -1726,41 +1821,30 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
       const tx = -rz;
       const tz = rx;
 
-      const hashLen = 0.76 + 0.42 * (((i * 7 + 3) % 11) / 10);
+      const hashLen = 0.78 + 0.42 * (((i * 7 + 3) % 11) / 10);
       const totalLen = anatomy.tentacleLength * hashLen;
       const stepLen = totalLen / strandNodes;
 
       const nodeIndices: number[] = [rootIdx];
       for (let s = 1; s <= strandNodes; s++) {
         const t = s / strandNodes;
-        const inwardCurve = -rad * 0.06 * Math.sin(t * Math.PI * 0.8);
-        const sway = Math.sin(t * Math.PI * 1.4 + i * 1.25) * 1.15 * t;
-        const px = bx + rx * inwardCurve + tx * sway;
+        // Organic initial drape curve (like particulate-medusae's sinusoidal initial tentacle profile)
+        const radWave = rad * (0.12 * Math.sin(t * Math.PI * 2.2 + i * 0.5) - 0.14 * t);
+        const sway = Math.sin(t * Math.PI * 2.0 + i * 1.35) * 1.9 * t;
+        const px = bx + rx * radWave + tx * sway;
         const py = by - s * stepLen;
-        const pz = bz + rz * inwardCurve + tz * sway;
-        const idx = pushVert(px, py, pz, i / strandCount, t, cubicMassRamp(t) * 1.05);
+        const pz = bz + rz * radWave + tz * sway;
+        const idx = pushVert(px, py, pz, i / strandCount, t, cubicMassRamp(t) * 1.25);
         nodeIndices.push(idx);
       }
-
-      const dBraceA = Math.max(0.1, Particulate.Vec3.distance(verts, rootAdjA, nodeIndices[1]));
-      const dBraceB = Math.max(0.1, Particulate.Vec3.distance(verts, rootAdjB, nodeIndices[1]));
-      queuedConstraints.push(
-        Particulate.DistanceConstraint.create([dBraceA * 0.85, dBraceA * 1.14], [rootAdjA, nodeIndices[1]]),
-        Particulate.DistanceConstraint.create([dBraceB * 0.85, dBraceB * 1.14], [rootAdjB, nodeIndices[1]]),
-      );
 
       for (let s = 1; s < nodeIndices.length; s++) {
         const a = nodeIndices[s - 1];
         const b = nodeIndices[s];
         const d = Math.max(0.1, Particulate.Vec3.distance(verts, a, b));
-        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.88, d * 1.06], [a, b]));
-        if (i % 2 === 0) xrayLinks.push(a, b);
-
-        if (s >= 2) {
-          const prev2 = nodeIndices[s - 2];
-          const d2 = Math.max(0.1, Particulate.Vec3.distance(verts, prev2, b));
-          queuedConstraints.push(Particulate.DistanceConstraint.create([d2 * 0.78, d2 * 1.14], [prev2, b]));
-        }
+        // Exact particulate-medusae [dist * 0.52, dist * 1.0] pure chain constraint!
+        queuedConstraints.push(Particulate.DistanceConstraint.create([d * 0.52, d * 1.0], [a, b]));
+        if (i % 2 === 0 && s % 2 === 0) xrayLinks.push(a, b);
       }
 
       const isPrimary = i % 3 === 0;
@@ -1791,8 +1875,8 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     tentacleEnd,
   };
 
-  // ── 8. ASSEMBLE UNIFIED PARTICULATE SYSTEM ──
-  const system = Particulate.ParticleSystem.create(verts, 5);
+  // ── 8. ASSEMBLE UNIFIED PARTICULATE.JS SYSTEM (3 iterations for silky fluid compliance!) ──
+  const system = Particulate.ParticleSystem.create(verts, 3);
   system.weights.set(weights);
 
   const pinConstraintTop = Particulate.PointConstraint.create([0, posTop, 0], pinTop);
@@ -1852,7 +1936,6 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
   const tailRuntimes = tailChains.map((ch) => createTailRuntime(ch, system.positions));
   const tentacleRuntimes = tentacleChains.map((ch) => createTentacleRuntime(ch, system.positions));
 
-  // Build exact per-particle parent lookup for anisotropic underwater drag along oral arms, tail & tentacles
   const parentIndices = new Int32Array(verts.length / 3).fill(-1);
   for (const ch of oralChains) {
     for (let s = 1; s < ch.midribIndices.length; s++) {
@@ -1905,6 +1988,8 @@ export function buildHydrostaticRig(anatomy: AnatomyConfig): HydrostaticRigData 
     ranges,
     parentIndices,
     surgeY: 0,
+    swimVelocity: 10,
+    swimDistance: 0,
     contractPulse: 0,
     lastStrokePeak: false,
   };
@@ -1924,6 +2009,9 @@ export function stepHydrostaticRig(
   const weights = system.weights;
   const count = weights.length;
 
+  // 1. Light, Momentum-Preserving Anisotropic Underwater Verlet Drag
+  //    Preserves 97.6%-98.8% momentum per tick so bell contraction whip-waves propagate ALL THE WAY
+  //    down the oral curtains, axial tail, and every marginal tentacle to their trailing tips!
   for (let i = 5; i < count; i++) {
     if (weights[i] <= 0) continue;
     const ix = i * 3;
@@ -1950,25 +2038,27 @@ export function stepHydrostaticRig(
         const vnX = vx - vtX;
         const vnY = vy - vtY;
         const vnZ = vz - vtZ;
-        const dTan = 0.95;
-        const dNorm = 0.86;
+        // High tangential glide (0.986) + silky viscous lateral wave flow (0.958)
+        const dTan = 0.986;
+        const dNorm = 0.958;
         p1[ix] = p0[ix] - (vtX * dTan + vnX * dNorm);
         p1[ix + 1] = p0[ix + 1] - (vtY * dTan + vnY * dNorm);
         p1[ix + 2] = p0[ix + 2] - (vtZ * dTan + vnZ * dNorm);
       } else {
-        p1[ix] = p0[ix] - vx * 0.91;
-        p1[ix + 1] = p0[ix + 1] - vy * 0.91;
-        p1[ix + 2] = p0[ix + 2] - vz * 0.91;
+        p1[ix] = p0[ix] - vx * 0.972;
+        p1[ix + 1] = p0[ix + 1] - vy * 0.972;
+        p1[ix + 2] = p0[ix + 2] - vz * 0.972;
       }
     } else {
-      const bellDamp = 0.935;
+      const bellDamp = 0.974;
       p1[ix] = p0[ix] - vx * bellDamp;
       p1[ix + 1] = p0[ix + 1] - vy * bellDamp;
       p1[ix + 2] = p0[ix + 2] - vz * bellDamp;
     }
   }
 
-  const cyclePhase = time * 0.34;
+  // 2. Unified Asymmetric Jet-Propulsion Cycle & Forward Swim Momentum
+  const cyclePhase = time * 0.36;
   const master = asymmetricMedusaWave(cyclePhase);
   rig.contractPulse = master.contraction;
 
@@ -1978,24 +2068,34 @@ export function stepHydrostaticRig(
   }
   rig.lastStrokePeak = isPeak;
 
-  const targetSurge =
-    (Math.sin((cyclePhase - 0.16) * Math.PI * 2) * 0.65 +
-      Math.sin((cyclePhase - 0.34) * Math.PI * 4) * 0.12) *
-    (3.2 + strokePower * 4.2);
-  rig.surgeY += (targetSurge - rig.surgeY) * 0.18;
+  // Integrate authentic pulsed jet swimVelocity (accelerates sharply during 34% power squeeze, glides during 66% refill!)
+  const jetThrust = master.powerRate * (26.0 + strokePower * 44.0);
+  const ambientCruise = 6.0 + strokePower * 5.0;
+  rig.swimVelocity += (jetThrust - (rig.swimVelocity - ambientCruise) * 2.15) * dtSec;
+  rig.swimVelocity = Math.max(4.0, Math.min(48.0, rig.swimVelocity));
+  rig.swimDistance += rig.swimVelocity * dtSec;
 
-  const stretch = (master.contraction - 0.45) * rig.anatomy.bellHeight * 0.16 * strokePower;
-  rig.pins.top.setPosition(0, rig.pinRestY.top + rig.surgeY + stretch * 0.55, 0);
+  // Unified spine propulsion surge: bell lunges noticeably upward on jet thrust, dragging ALL appendages with it,
+  // then softly settles during recovery refill as the margin billows wide!
+  const surgeTarget = (rig.swimVelocity - (ambientCruise + 7.5)) * (0.48 + strokePower * 0.34);
+  rig.surgeY += (surgeTarget - rig.surgeY) * 0.16;
+
+  // Muscular hydrofoil elongation: bell stretches taller as it squeezes narrow, flattens wide as it refills
+  const stretch = (master.contraction - 0.42) * rig.anatomy.bellHeight * (0.24 + strokePower * 0.2);
+  rig.pins.top.setPosition(0, rig.pinRestY.top + rig.surgeY + stretch * 0.72, 0);
   rig.pins.mid.setPosition(0, rig.pinRestY.mid + rig.surgeY, 0);
-  rig.pins.bottom.setPosition(0, rig.pinRestY.bottom + rig.surgeY - stretch * 0.35, 0);
+  rig.pins.bottom.setPosition(0, rig.pinRestY.bottom + rig.surgeY - stretch * 0.45, 0);
 
-  const amp = 0.08 + strokePower * 0.24;
+  // 3. Dramatic Peristaltic Pumping Wave (Matching particulate-medusae's deep margin expansion & jet squeeze!)
+  const amp = 0.22 + strokePower * 0.44;
 
   for (let r = 0; r < bellRibs.length; r++) {
     const rib = bellRibs[r];
-    const localWave = asymmetricMedusaWave(cyclePhase - rib.yFrac * 0.16);
-    const marginWeight = 0.16 + 0.92 * Math.pow(rib.yFrac, 1.25);
-    const radialScale = 1.0 - (localWave.contraction - 0.36) * amp * marginWeight;
+    // Contraction sweeps smoothly from mid-bell downward to the margin rim
+    const localWave = asymmetricMedusaWave(cyclePhase - rib.yFrac * 0.2);
+    const marginWeight = 0.1 + 0.98 * Math.pow(rib.yFrac, 1.15);
+    // Swings generously WIDE during refill (1 + 0.48*amp) and squeezes NARROW on jet power stroke (1 - 0.52*amp)
+    const radialScale = Math.max(0.46, 1.0 - (localWave.contraction - 0.48) * amp * marginWeight);
 
     for (let i = 0; i < rib.outerLoop.length; i++) {
       const c = rib.outerLoop[i];
@@ -2013,10 +2113,10 @@ export function stepHydrostaticRig(
 
   for (let tr = 0; tr < subRibs.length; tr++) {
     const rib = subRibs[tr];
-    const phaseLag = 0.16 + (1.0 - rib.yFrac) * 0.08;
+    const phaseLag = 0.2 + (1.0 - rib.yFrac) * 0.1;
     const localWave = asymmetricMedusaWave(cyclePhase - phaseLag);
-    const marginWeight = 0.22 + 0.82 * Math.pow(rib.yFrac, 1.15);
-    const radialScale = 1.0 - (localWave.contraction - 0.36) * amp * marginWeight;
+    const marginWeight = 0.18 + 0.88 * Math.pow(rib.yFrac, 1.1);
+    const radialScale = Math.max(0.46, 1.0 - (localWave.contraction - 0.48) * amp * marginWeight);
 
     for (let i = 0; i < rib.outerLoop.length; i++) {
       const c = rib.outerLoop[i];
@@ -2032,25 +2132,30 @@ export function stepHydrostaticRig(
     }
   }
 
-  const gonadScale = 1.0 - (master.contraction - 0.4) * amp * 0.26;
+  const gonadScale = 1.0 - (master.contraction - 0.45) * amp * 0.3;
   for (let i = 0; i < gonadConstraints.length; i++) {
     const c = gonadConstraints[i];
     c.constraint.setDistance(c.restMin * gonadScale, c.restMax * gonadScale);
   }
 
+  // 4. Drive Toroidal Jet Wake + Slipstream from Live `swimVelocity`
   const vf = rig.vortexForce;
   vf.time = time;
   vf.jetStrength = master.powerRate * strokePower;
+  vf.swimVelocity = rig.swimVelocity;
   vf.vortexStrength = vortexStrength;
   vf.ringY = rig.pinRestY.mid + rig.surgeY - rig.anatomy.bellHeight * 0.35;
   vf.vortexDrop = ((cyclePhase % 1) + 1) % 1;
 
+  // 5. Solve Unified Particulate.js Soft-Body Physics
   system.tick(dtSec);
 
+  // 6. Recompute smooth vertex normals on deformed bell, subumbrella, and gonad meshes
   rig.bellGeometry.computeVertexNormals();
   rig.subumbrellaGeometry.computeVertexNormals();
   rig.gonadGeometry.computeVertexNormals();
 
+  // 7. Skin continuous oral curtains, central tail, and marginal tentacles
   for (let i = 0; i < rig.curtainRuntimes.length; i++) {
     updateOralCurtainRuntime(rig.curtainRuntimes[i], system.positions, time, false);
   }

@@ -45,6 +45,7 @@ export interface SharedOpticsUniforms {
   uTime: any;
   uStepProgress: any;
   uContractWave: any;
+  uSwimDistance: any;
 
   // Interactive 3D touch bioluminescent stimulus wave
   uTouchOrigin: any;
@@ -82,6 +83,7 @@ export function createSharedOpticsUniforms(): SharedOpticsUniforms {
     uTime: uniform(0),
     uStepProgress: uniform(1),
     uContractWave: uniform(0),
+    uSwimDistance: uniform(0),
     uTouchOrigin: uniform(new THREE.Vector3(0, 22, 0)),
     uTouchAge: uniform(10),
     uTouchStrength: uniform(0),
@@ -791,7 +793,10 @@ export interface PelagicBackdropHandle {
 /**
  * 7. PELAGIC WATER COLUMN BACKDROP WITH VOLUMETRIC OVERHEAD LIGHT SHAFTS (Pure TSL)
  */
-export function createPelagicBackdropMaterial(uTime: any): PelagicBackdropHandle {
+export function createPelagicBackdropMaterial(
+  uTime: any,
+  uSwimDistance: any,
+): PelagicBackdropHandle {
   const uTopColor: any = uniform(new THREE.Color('#0c2c4c'));
   const uBottomColor: any = uniform(new THREE.Color('#020916'));
   const uShaftIntensity: any = uniform(0.56);
@@ -806,10 +811,17 @@ export function createPelagicBackdropMaterial(uTime: any): PelagicBackdropHandle
     const heightT: any = clamp(dir.y.mul(0.5).add(0.5), float(0.0), float(1.0));
     const baseGrad: any = mix(uBottomColor, uTopColor, pow(heightT, float(1.35)));
 
-    // Animated underwater crepuscular caustic light shafts descending from the ocean surface
+    // Animated underwater crepuscular caustic light shafts gently gliding with propulsion
     const az: any = (atan as any)(dir.z, dir.x);
-    const shaftA: any = pow(sin(az.mul(5.0).add(dir.y.mul(2.2)).add(uTime.mul(0.18))).mul(0.5).add(0.5), float(5.0));
-    const shaftB: any = pow(sin(az.mul(9.0).sub(dir.y.mul(1.8)).sub(uTime.mul(0.14))).mul(0.5).add(0.5), float(6.0));
+    const swimDrift: any = uSwimDistance.mul(0.012);
+    const shaftA: any = pow(
+      sin(az.mul(5.0).add(dir.y.mul(2.4)).add(uTime.mul(0.18)).add(swimDrift)).mul(0.5).add(0.5),
+      float(5.0),
+    );
+    const shaftB: any = pow(
+      sin(az.mul(9.0).sub(dir.y.mul(1.8)).sub(uTime.mul(0.14)).add(swimDrift.mul(0.7))).mul(0.5).add(0.5),
+      float(6.0),
+    );
     const upperCone: any = smoothstep(float(0.32), float(0.96), heightT);
     const shafts: any = shaftA.mul(0.6).add(shaftB.mul(0.4)).mul(upperCone).mul(uShaftIntensity);
 
@@ -828,32 +840,39 @@ export interface MarineSnowHandle {
 }
 
 /**
- * 8. DUAL-DEPTH DRIFTING MARINE SNOW & BOKEH MICRO-PLANKTON (WebGPU-Native Instanced SpriteNodeMaterial)
- *    Uses instanced billboard sprites so multi-pixel soft circular bokeh discs render identically
- *    on BOTH native WebGPU (where hardware PointList is clamped to 1px) and WebGL2!
+ * 8. DUAL-DEPTH JET-STREAMING MARINE SNOW & BOKEH MICRO-PLANKTON (WebGPU-Native Instanced SpriteNodeMaterial)
+ *    Streams continuously downward coupled directly to the organism's live jet-propulsion swimDistance
+ *    (matching particulate-medusae's pelagic dust stream), with smooth vertical wrap fading so the
+ *    creature unmistakably feels like it is thrusting upward through deep ocean water!
  */
-export function createMarineSnowSystem(uTime: any, count: number = 1400): MarineSnowHandle {
+export function createMarineSnowSystem(
+  uTime: any,
+  uSwimDistance: any,
+  count: number = 1400,
+): MarineSnowHandle {
   const positions = new Float32Array(count * 3);
   const seeds = new Float32Array(count * 3);
+  const spanY = 260;
 
   for (let i = 0; i < count; i++) {
-    const r = 38 + Math.pow(Math.random(), 0.72) * 210;
+    // Include mid-near plankton (r >= 26) so upward jet speed reads unmistakably against the water column
+    const r = 26 + Math.pow(Math.random(), 0.78) * 215;
     const theta = Math.random() * Math.PI * 2;
-    const y = (Math.random() - 0.5) * 240;
+    const y = (Math.random() - 0.5) * spanY;
     positions[i * 3] = Math.cos(theta) * r;
     positions[i * 3 + 1] = y;
     positions[i * 3 + 2] = Math.sin(theta) * r;
 
     seeds[i * 3] = Math.random() * 100; // phase
-    seeds[i * 3 + 1] = 0.5 + Math.random() * 1.4; // drift speed
-    seeds[i * 3 + 2] = Math.random(); // bokeh radius & twinkle weight
+    seeds[i * 3 + 1] = Math.random(); // depth parallax & drift speed weight [0..1]
+    seeds[i * 3 + 2] = Math.random(); // bokeh radius & twinkle weight [0..1]
   }
 
   const posAttr = new THREE.InstancedBufferAttribute(positions, 3);
   const seedAttr = new THREE.InstancedBufferAttribute(seeds, 3);
 
   const uColor: any = uniform(new THREE.Color('#a6dcff'));
-  const uOpacity: any = uniform(0.42);
+  const uOpacity: any = uniform(0.46);
 
   const mat = new THREE.SpriteNodeMaterial({
     transparent: true,
@@ -865,18 +884,25 @@ export function createMarineSnowSystem(uTime: any, count: number = 1400): Marine
   const aPos: any = instancedBufferAttribute(posAttr);
   const aSeed: any = instancedBufferAttribute(seedAttr);
 
-  // Gentle organic abyssal marine snow drift in TSL vertex stage
+  const spanNode: any = float(spanY);
+  // Seamless downward ocean stream driven by live jet propulsion distance (spikes on contraction, coasts on refill)
+  const streamSpeed: any = mix(float(0.75), float(1.42), aSeed.y);
+  const wrappedNormY: any = fract(
+    aPos.y.sub(uSwimDistance.mul(streamSpeed)).div(spanNode).add(0.5),
+  );
+  const wrappedY: any = wrappedNormY.sub(0.5).mul(spanNode);
+
+  // Subtle lateral turbulence swirl as particles pass through the medusa's wake
   mat.positionNode = Fn(() => {
     const phase: any = aSeed.x;
-    const spd: any = aSeed.y;
-    const dx: any = sin(uTime.mul(0.22).mul(spd).add(phase)).mul(4.5);
-    const dy: any = cos(uTime.mul(0.16).mul(spd).add(phase.mul(1.3))).mul(6.0);
-    const dz: any = sin(uTime.mul(0.19).mul(spd).add(phase.mul(0.7))).mul(4.5);
-    return aPos.add(vec3(dx, dy, dz));
+    const swirlT: any = uTime.mul(0.32).add(wrappedY.mul(0.035)).add(phase);
+    const dx: any = sin(swirlT).mul(3.8);
+    const dz: any = cos(swirlT.mul(0.87).add(phase.mul(0.5))).mul(3.8);
+    return vec3(aPos.x.add(dx), wrappedY, aPos.z.add(dz));
   })();
 
   // Varied foreground bokeh & distant pinpoint micro-plankton sizes in world units
-  mat.scaleNode = mix(float(0.55), float(1.95), pow(aSeed.z, float(1.6)));
+  mat.scaleNode = mix(float(0.55), float(2.0), pow(aSeed.z, float(1.6)));
 
   mat.colorNode = Fn(() => {
     const twinkle: any = sin(uTime.mul(1.4).add(aSeed.x)).mul(0.28).add(0.82);
@@ -889,7 +915,11 @@ export function createMarineSnowSystem(uTime: any, count: number = 1400): Marine
     const d: any = length(pUv);
     const softDisc: any = float(1.0).sub(smoothstep(float(0.06), float(0.5), d));
     const bokeh: any = pow(softDisc, mix(float(2.4), float(1.35), aSeed.z));
-    return bokeh.mul(uOpacity).mul(mix(float(0.32), float(0.92), aSeed.z));
+    // Smooth top & bottom wrap envelope so plankton glides in/out seamlessly with zero popping
+    const edgeFade: any = smoothstep(float(0.0), float(0.14), wrappedNormY).mul(
+      float(1.0).sub(smoothstep(float(0.86), float(1.0), wrappedNormY)),
+    );
+    return bokeh.mul(edgeFade).mul(uOpacity).mul(mix(float(0.35), float(0.95), aSeed.z));
   })();
 
   const sprite = new THREE.Sprite(mat);

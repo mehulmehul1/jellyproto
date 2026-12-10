@@ -251,15 +251,19 @@ export class SamudraEngine {
     this.scene.add(this.rimLight);
 
     // Pelagic water column dome with volumetric overhead crepuscular light shafts
-    this.backdropHandle = createPelagicBackdropMaterial(this.uniforms.uTime);
+    this.backdropHandle = createPelagicBackdropMaterial(this.uniforms.uTime, this.uniforms.uSwimDistance);
     const domeGeo = new THREE.SphereGeometry(620, 32, 24);
     this.backdropMesh = new THREE.Mesh(domeGeo, this.backdropHandle.material);
     this.backdropMesh.renderOrder = -10;
     this.backdropMesh.frustumCulled = false;
     this.scene.add(this.backdropMesh);
 
-    // Dual-depth marine snow & bokeh plankton (WebGPU-native instanced sprites)
-    this.snowHandle = createMarineSnowSystem(this.uniforms.uTime, this.isSoftwareGl ? 650 : 1400);
+    // Dual-depth marine snow & bokeh plankton streaming downward with live jet propulsion
+    this.snowHandle = createMarineSnowSystem(
+      this.uniforms.uTime,
+      this.uniforms.uSwimDistance,
+      this.isSoftwareGl ? 650 : 1400,
+    );
     this.snowHandle.sprite.renderOrder = 0;
     this.scene.add(this.snowHandle.sprite);
 
@@ -689,12 +693,15 @@ export class SamudraEngine {
       this.uniforms.uStepProgress.value = stepProgress;
       this.uniforms.uTime.value = this.simTime;
       this.uniforms.uContractWave.value = this.rig.contractPulse;
+      // Sub-frame interpolated propulsion distance keeps downward plankton stream silky smooth at 60fps+
+      this.uniforms.uSwimDistance.value =
+        this.rig.swimDistance + this.rig.swimVelocity * (this.physicsAccumulator * 0.001);
     }
 
-    // Smooth camera tracking of propulsion glide & exponential preset distance damping
+    // Relaxed camera tracking lets the organism's upward jet lunge & coasting glide read clearly in frame
     const surgeY = this.rig?.surgeY ?? 0;
-    this._v1.set(this.creatureCenter.x, this.creatureCenter.y + surgeY * 0.25, this.creatureCenter.z);
-    this.controls.target.lerp(this._v1, 1 - Math.exp(-3.5 * dtSec));
+    this._v1.set(this.creatureCenter.x, this.creatureCenter.y + surgeY * 0.12, this.creatureCenter.z);
+    this.controls.target.lerp(this._v1, 1 - Math.exp(-2.6 * dtSec));
 
     if (this.targetDistance !== null) {
       this._v2.copy(this.camera.position).sub(this.controls.target);
