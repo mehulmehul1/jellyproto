@@ -693,7 +693,7 @@ function sampleChainCatmullRom(
 
 // ── 3. ORAL ARMS SKINNING (6 DISTINCT 3D TOPOLOGIES) ──
 
-function createOralCurtainRuntime(
+export function createOralCurtainRuntime(
   chain: OralCurtainChain,
   sysPos: Float32Array,
 ): SkinnedCurtainRuntime {
@@ -749,7 +749,7 @@ function createOralCurtainRuntime(
   return rt;
 }
 
-function updateOralCurtainRuntime(
+export function updateOralCurtainRuntime(
   rt: SkinnedCurtainRuntime,
   sysPos: Float32Array,
   time: number,
@@ -915,7 +915,7 @@ function updateOralCurtainRuntime(
 
 // ── 4. CENTRAL TAIL SKINNING (5 DISTINCT 3D AXIAL TOPOLOGIES) ──
 
-function createTailRuntime(
+export function createTailRuntime(
   chain: TailStrandChain,
   sysPos: Float32Array,
 ): SkinnedTailRuntime {
@@ -976,7 +976,7 @@ function createTailRuntime(
   return rt;
 }
 
-function updateTailRuntime(
+export function updateTailRuntime(
   rt: SkinnedTailRuntime,
   sysPos: Float32Array,
   time: number,
@@ -1142,7 +1142,7 @@ function updateTailRuntime(
 
 // ── 5. MARGINAL TENTACLE SKINNING (6 DISTINCT 3D TOPOLOGIES) ──
 
-function createTentacleRuntime(
+export function createTentacleRuntime(
   chain: TentacleStrandChain,
   sysPos: Float32Array,
 ): SkinnedTentacleRuntime {
@@ -1197,7 +1197,7 @@ function createTentacleRuntime(
   return rt;
 }
 
-function updateTentacleRuntime(
+export function updateTentacleRuntime(
   rt: SkinnedTentacleRuntime,
   sysPos: Float32Array,
   time: number,

@@ -7,11 +7,12 @@ export type StiffnessPreset = 'jelly' | 'silk' | 'firmGel' | 'canvas';
 
 /**
  * Shared SI conversion between Samudra scene units and NeDO WebGPU physics meters.
- * 1 scene unit = 0.025 m  <=>  1 m = 40 scene units.
+ * 1 scene unit = 0.0175 m  <=>  1 m ≈ 57.14 scene units.
+ * A Samudra jellyfish (bellRadius ~ 20 units) has a realistic ~0.70 m diameter in NeDO meter space.
  * Floor plane sits at y = 0.0 m in NeDO <=> y = -36 scene units in Samudra space.
  */
-export const NEDO_METERS_PER_UNIT = 0.025;
-export const NEDO_UNITS_PER_METER = 1 / NEDO_METERS_PER_UNIT; // 40
+export const NEDO_METERS_PER_UNIT = 0.0175;
+export const NEDO_UNITS_PER_METER = 1 / NEDO_METERS_PER_UNIT;
 export const SANDBOX_FLOOR_Y = -36;
 
 export interface SandboxColliderState {
@@ -108,9 +109,9 @@ export function createDefaultSandboxColliders(): SandboxColliderState {
   return {
     enabled: false,
     floorY: SANDBOX_FLOOR_Y,
-    ledgeCenter: [28, SANDBOX_FLOOR_Y + 13, -4],
-    ledgeHalfExtents: [16, 13, 16],
-    sphereCenter: [-7, SANDBOX_FLOOR_Y + 22, 5],
+    ledgeCenter: [26, SANDBOX_FLOOR_Y + 12, -4],
+    ledgeHalfExtents: [16, 12, 16],
+    sphereCenter: [-6, SANDBOX_FLOOR_Y + 18, 4],
     sphereRadius: 12.5,
   };
 }
