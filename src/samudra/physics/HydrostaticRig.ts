@@ -364,7 +364,7 @@ const POLY_STAR: ReadonlyArray<readonly [number, number]> = [
   [1, 0.9],
 ];
 
-function evalBellPoint(
+export function evalBellPoint(
   variant: BellVariant,
   t: number,
   ang: number,
@@ -2150,20 +2150,27 @@ export function stepHydrostaticRig(
   // 5. Solve Unified Particulate.js Soft-Body Physics
   system.tick(dtSec);
 
-  // 6. Recompute smooth vertex normals on deformed bell, subumbrella, and gonad meshes
+  syncRigVisuals(rig, time);
+}
+
+/**
+ * Synchronize deformed vertex normals, skinned oral curtains, central tail, and
+ * marginal tentacles directly from `rig.system.positions`. Shared by ParticulateSolver
+ * and NeDOWebGPUSolver so TSL optics & two-pass refraction remain 100% identical.
+ */
+export function syncRigVisuals(rig: HydrostaticRigData, time: number): void {
   rig.bellGeometry.computeVertexNormals();
   rig.subumbrellaGeometry.computeVertexNormals();
   rig.gonadGeometry.computeVertexNormals();
 
-  // 7. Skin continuous oral curtains, central tail, and marginal tentacles
   for (let i = 0; i < rig.curtainRuntimes.length; i++) {
-    updateOralCurtainRuntime(rig.curtainRuntimes[i], system.positions, time, false);
+    updateOralCurtainRuntime(rig.curtainRuntimes[i], rig.system.positions, time, false);
   }
   for (let i = 0; i < rig.tailRuntimes.length; i++) {
-    updateTailRuntime(rig.tailRuntimes[i], system.positions, time, false);
+    updateTailRuntime(rig.tailRuntimes[i], rig.system.positions, time, false);
   }
   for (let i = 0; i < rig.tentacleRuntimes.length; i++) {
-    updateTentacleRuntime(rig.tentacleRuntimes[i], system.positions, time, false);
+    updateTentacleRuntime(rig.tentacleRuntimes[i], rig.system.positions, time, false);
   }
 
   rig.positionAttr.needsUpdate = true;

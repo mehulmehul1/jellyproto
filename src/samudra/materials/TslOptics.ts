@@ -46,6 +46,8 @@ export interface SharedOpticsUniforms {
   uStepProgress: any;
   uContractWave: any;
   uSwimDistance: any;
+  uLocalPosScale: any;
+  uBellCenterY: any;
 
   // Interactive 3D touch bioluminescent stimulus wave
   uTouchOrigin: any;
@@ -84,6 +86,8 @@ export function createSharedOpticsUniforms(): SharedOpticsUniforms {
     uStepProgress: uniform(1),
     uContractWave: uniform(0),
     uSwimDistance: uniform(0),
+    uLocalPosScale: uniform(1.0),
+    uBellCenterY: uniform(14.0),
     uTouchOrigin: uniform(new THREE.Vector3(0, 22, 0)),
     uTouchAge: uniform(10),
     uTouchStrength: uniform(0),
@@ -174,8 +178,8 @@ function buildBellPatternEvaluator(u: SharedOpticsUniforms): any {
     const t: any = u.uTime;
     const sc: any = u.uPatternScale;
 
-    // Pole-free 3D unit vector on the dome centered around bell core
-    const relPos: any = localPos.sub(vec3(0.0, 14.0, 0.0));
+    // Pole-free 3D unit vector on the dome centered around bell core (works in both scene units & SI-meter NeDO meshes)
+    const relPos: any = localPos.mul(u.uLocalPosScale).sub(vec3(0.0, u.uBellCenterY, 0.0));
     const unitDir: any = normalize(relPos.add(vec3(0.0001, 0.0001, 0.0001)));
 
     // Parallax offset inward along refracted view ray -> makes internal canals visibly sit INSIDE the mesoglea!
@@ -264,7 +268,7 @@ function buildBellPatternEvaluator(u: SharedOpticsUniforms): any {
 function buildBiolumeEvaluator(u: SharedOpticsUniforms): any {
   return Fn(([worldPos, localPos, polarV, patternVal]: [any, any, any, any]) => {
     const t: any = u.uTime;
-    const relPos: any = localPos.sub(vec3(0.0, 14.0, 0.0));
+    const relPos: any = localPos.mul(u.uLocalPosScale).sub(vec3(0.0, u.uBellCenterY, 0.0));
     const az: any = (atan as any)(relPos.z, relPos.x);
 
     // Mode 0: Contractile peristaltic wave racing from apex -> margin on each stroke

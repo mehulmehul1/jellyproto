@@ -10,12 +10,6 @@ import {
   type SpecimenRecipe,
 } from '../types';
 import {
-  buildHydrostaticRig,
-  disposeHydrostaticRig,
-  stepHydrostaticRig,
-  type HydrostaticRigData,
-} from '../physics/HydrostaticRig';
-import {
   createGonadCoreMaterial,
   createMarineSnowSystem,
   createMesogleaBellMaterial,
@@ -31,10 +25,22 @@ import {
   type PelagicBackdropHandle,
   type SharedOpticsUniforms,
 } from '../materials/TslOptics';
+import {
+  createDefaultSandboxColliders,
+  createDefaultSandboxControls,
+  type IJellyfishSolver,
+  type SandboxColliderState,
+  type SandboxControlsState,
+  type SolverMaterialSet,
+  type SolverMetrics,
+} from '../solvers/JellyfishSolver';
+import { ParticulateSolver } from '../solvers/ParticulateSolver';
+import { NeDOSolver } from '../solvers/NeDOSolver';
 
 export interface SamudraEngineCallbacks {
   onFirstInteract?: () => void;
   onBackendReady?: (backendLabel: string) => void;
+  onMetrics?: (metrics: SolverMetrics) => void;
   onError?: (message: string) => void;
 }
 
@@ -62,14 +68,9 @@ function createPlaceholderTexture(): THREE.DataTexture {
 }
 
 /**
- * SamudraEngine — 100% Three.js WebGPU + TSL Soft-Body Optical Engine.
- *
- * Rendering Pipeline:
- * - THREE.WebGPURenderer (native WebGPU with automatic Three.js WebGL2 node backend fallback)
- * - Procedural RoomEnvironment PMREM studio IBL + calibrated 3-point pelagic light rig
- * - True Two-Pass Internal-Organ Refraction (Pass 1 captures backdrop + light shafts +
- *   gonads + hyperbolic oral curtains + tentacles; Pass 2 renders refracting outer mesoglea bell)
- * - THREE.RenderPipeline with TSL pass() -> selective bloom() -> subtle TSL pelagic vignette
+ * SamudraEngine — 100% Three.js WebGPU + TSL Soft-Body Optical Engine
+ * with hot-swappable `ParticulateSolver` (CPU Verlet) and `NeDOSolver` (WebGPU neural deformable)
+ * plus a standalone interactive analytic collider sandbox mode (`?mode=nedo-test`).
  */
 export class SamudraEngine {
   private host: HTMLElement;
@@ -114,36 +115,50 @@ export class SamudraEngine {
   private tentacleMat!: THREE.MeshStandardNodeMaterial;
   private xrayMat!: THREE.LineBasicNodeMaterial;
 
-  // Creature meshes & live Particulate rig
+  // Swappable solver & creature group
   private creatureGroup = new THREE.Group();
-  private rig: HydrostaticRigData | null = null;
-  private bellMesh: THREE.Mesh | null = null;
-  private subMesh: THREE.Mesh | null = null;
-  private gonadMesh: THREE.Mesh | null = null;
-  private xrayLines: THREE.LineSegments | null = null;
-  private curtainMeshes: THREE.Mesh[] = [];
-  private tailMeshes: THREE.Mesh[] = [];
-  private tentacleMeshes: THREE.Mesh[] = [];
+  private solver: IJellyfishSolver | null = null;
+  private solverSwapSeq = 0;
 
-  // Simulation timing & fixed-timestep accumulator (30 Hz physics + sub-frame GPU interpolation)
+  // Standalone Sandbox Analytic Colliders (Floor plane y=0, Raised Ledge Box, Draggable Sphere)
+  private sandboxGroup = new THREE.Group();
+  private sandboxColliders: SandboxColliderState = createDefaultSandboxColliders();
+  private sandboxControls: SandboxControlsState = createDefaultSandboxControls(false);
+  private floorMesh: THREE.Mesh | null = null;
+  private floorGrid: THREE.GridHelper | null = null;
+  private ledgeMesh: THREE.Mesh | null = null;
+  private ledgeWire: THREE.LineSegments | null = null;
+  private sphereColliderMesh: THREE.Mesh | null = null;
+  private sphereColliderWire: THREE.Mesh | null = null;
+  private sphereWireMat: THREE.MeshBasicMaterial | null = null;
+
+  // Simulation timing & telemetry
   private currentRecipe!: SpecimenRecipe;
   private lastTimeMs = 0;
   private simTime = 0;
-  private physicsAccumulator = 0;
-  private readonly fixedPhysicsMs = 1000 / 30;
   private touchAge = 10;
   private touchStrength = 0;
+  private lastSurgeY = 0;
+  private fpsAccum = 0;
+  private fpsFrames = 0;
+  private currentFps = 60;
+  private lastMetricsEmitMs = 0;
+  private smoothAdvanceMs = 0;
 
   // Smooth camera framing state
   private creatureCenter = new THREE.Vector3(0, 0, 0);
   private targetDistance: number | null = null;
   private hasInteracted = false;
 
-  // Pointer hydrodynamic fluid current & tap-to-pulse raycasting
+  // Pointer hydrodynamic fluid current, tap-to-pulse & sphere collider dragging
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private pointerDownPos = new THREE.Vector2();
   private isPointerDragging = false;
+  private isDraggingSphere = false;
+  private isHoveringSphere = false;
+  private sphereDragPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private sphereDragOffset = new THREE.Vector3();
   private interactionPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   private lastCursorWorld = new THREE.Vector3();
   private hasLastCursor = false;
@@ -165,9 +180,14 @@ export class SamudraEngine {
     this.host.appendChild(this.canvas);
   }
 
-  public async init(initialRecipe: SpecimenRecipe): Promise<void> {
+  public async init(
+    initialRecipe: SpecimenRecipe,
+    initialSandbox: SandboxControlsState = createDefaultSandboxControls(false),
+  ): Promise<void> {
     if (this.isDisposed) return;
     this.currentRecipe = initialRecipe;
+    this.sandboxControls = { ...initialSandbox };
+    this.sandboxColliders.enabled = initialSandbox.sandboxMode;
     this.isSoftwareGl = detectSoftwareRasterizer();
 
     const width = Math.max(1, this.host.clientWidth || window.innerWidth);
@@ -196,7 +216,6 @@ export class SamudraEngine {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.08;
 
-      // Monitor WebGPU device loss cleanly
       if (backend?.device?.lost) {
         backend.device.lost.then((info: { reason?: string }) => {
           if (!this.isDisposed && info?.reason !== 'destroyed') {
@@ -207,11 +226,12 @@ export class SamudraEngine {
 
       this.setupScene(width, height);
       this.setupMaterials();
+      this.setupSandboxColliders();
       this.setupPostProcessing(renderer);
       this.isInitialized = true;
 
       const latestRecipe = this.currentRecipe ?? initialRecipe;
-      this.rebuildAnatomy(latestRecipe, true);
+      await this.rebuildAnatomy(latestRecipe, true);
       this.syncUniforms(latestRecipe);
       this.bindEvents();
 
@@ -226,7 +246,6 @@ export class SamudraEngine {
   private setupScene(width: number, height: number): void {
     this.scene.fog = new THREE.FogExp2('#041222', 0.0024);
 
-    // Mandatory procedural studio RoomEnvironment IBL so wet clearcoat catches real reflections
     if (this.renderer) {
       try {
         const pmrem = new THREE.PMREMGenerator(this.renderer as any);
@@ -238,7 +257,6 @@ export class SamudraEngine {
       }
     }
 
-    // Calibrated 3-point pelagic lighting rig (warm-cool key, deep ocean hemisphere fill, crisp rim)
     this.hemiLight = new THREE.HemisphereLight('#6cc8ff', '#051020', 1.25);
     this.scene.add(this.hemiLight);
 
@@ -250,7 +268,6 @@ export class SamudraEngine {
     this.rimLight.position.set(-55, -35, -70);
     this.scene.add(this.rimLight);
 
-    // Pelagic water column dome with volumetric overhead crepuscular light shafts
     this.backdropHandle = createPelagicBackdropMaterial(this.uniforms.uTime, this.uniforms.uSwimDistance);
     const domeGeo = new THREE.SphereGeometry(620, 32, 24);
     this.backdropMesh = new THREE.Mesh(domeGeo, this.backdropHandle.material);
@@ -258,7 +275,6 @@ export class SamudraEngine {
     this.backdropMesh.frustumCulled = false;
     this.scene.add(this.backdropMesh);
 
-    // Dual-depth marine snow & bokeh plankton streaming downward with live jet propulsion
     this.snowHandle = createMarineSnowSystem(
       this.uniforms.uTime,
       this.uniforms.uSwimDistance,
@@ -267,9 +283,9 @@ export class SamudraEngine {
     this.snowHandle.sprite.renderOrder = 0;
     this.scene.add(this.snowHandle.sprite);
 
+    this.scene.add(this.sandboxGroup);
     this.scene.add(this.creatureGroup);
 
-    // Camera & smooth damped OrbitControls
     this.camera = new THREE.PerspectiveCamera(34, width / height, 2, 1600);
     this.camera.position.set(0, 6, 134);
 
@@ -278,13 +294,12 @@ export class SamudraEngine {
     this.controls.dampingFactor = 0.055;
     this.controls.enablePan = true;
     this.controls.minDistance = 44;
-    this.controls.maxDistance = 310;
+    this.controls.maxDistance = 320;
     this.controls.autoRotate = !this.isSoftwareGl;
     this.controls.autoRotateSpeed = 0.38;
     this.controls.target.set(0, -2, 0);
     this.controls.addEventListener('start', this.handleControlsStart);
 
-    // Internal-organ refraction render target (scaled cleanly to device pixel ratio)
     const rtScale = this.isSoftwareGl ? 0.5 : 0.75;
     const rtW = Math.max(64, Math.floor(width * rtScale));
     const rtH = Math.max(64, Math.floor(height * rtScale));
@@ -306,8 +321,112 @@ export class SamudraEngine {
     this.xrayMat = createXrayConstraintMaterial(this.uniforms);
   }
 
+  /**
+   * Build translucent grey + wireframe visuals for the 3 analytic colliders in NeDO Sandbox Mode:
+   * 1. Floor plane (y = 0 m in NeDO <=> y = SANDBOX_FLOOR_Y)
+   * 2. Raised ledge box
+   * 3. Mouse-draggable sphere collider
+   */
+  private setupSandboxColliders(): void {
+    const c = this.sandboxColliders;
+
+    // 1. Floor plane + crisp subtle architectural grid
+    const floorGeo = new THREE.PlaneGeometry(180, 180);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: '#1b2735',
+      roughness: 0.85,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    this.floorMesh.position.set(0, c.floorY, 0);
+    this.floorMesh.renderOrder = 2;
+    this.sandboxGroup.add(this.floorMesh);
+
+    this.floorGrid = new THREE.GridHelper(160, 20, '#5a7d9c', '#293e54');
+    this.floorGrid.position.set(0, c.floorY + 0.06, 0);
+    const gridMat = this.floorGrid.material as THREE.Material;
+    gridMat.transparent = true;
+    gridMat.opacity = 0.42;
+    this.sandboxGroup.add(this.floorGrid);
+
+    // 2. Raised Ledge Box (translucent slate grey + wireframe edge cage)
+    const ledgeGeo = new THREE.BoxGeometry(
+      c.ledgeHalfExtents[0] * 2,
+      c.ledgeHalfExtents[1] * 2,
+      c.ledgeHalfExtents[2] * 2,
+    );
+    const ledgeMat = new THREE.MeshStandardMaterial({
+      color: '#6b7d90',
+      roughness: 0.55,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+    });
+    this.ledgeMesh = new THREE.Mesh(ledgeGeo, ledgeMat);
+    this.ledgeMesh.position.set(c.ledgeCenter[0], c.ledgeCenter[1], c.ledgeCenter[2]);
+    this.ledgeMesh.renderOrder = 4;
+    this.sandboxGroup.add(this.ledgeMesh);
+
+    const ledgeEdges = new THREE.EdgesGeometry(ledgeGeo);
+    const ledgeWireMat = new THREE.LineBasicMaterial({
+      color: '#9db4ca',
+      transparent: true,
+      opacity: 0.6,
+    });
+    this.ledgeWire = new THREE.LineSegments(ledgeEdges, ledgeWireMat);
+    this.ledgeWire.position.copy(this.ledgeMesh.position);
+    this.ledgeWire.renderOrder = 5;
+    this.sandboxGroup.add(this.ledgeWire);
+
+    // 3. Mouse-Draggable Sphere Collider (translucent grey + crisp wireframe overlay)
+    const sphereGeo = new THREE.SphereGeometry(c.sphereRadius, 24, 18);
+    const sphereMat = new THREE.MeshStandardMaterial({
+      color: '#7c90a4',
+      roughness: 0.42,
+      metalness: 0.15,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+    });
+    this.sphereColliderMesh = new THREE.Mesh(sphereGeo, sphereMat);
+    this.sphereColliderMesh.position.set(c.sphereCenter[0], c.sphereCenter[1], c.sphereCenter[2]);
+    this.sphereColliderMesh.renderOrder = 5;
+    this.sandboxGroup.add(this.sphereColliderMesh);
+
+    const sphereWireGeo = new THREE.SphereGeometry(c.sphereRadius * 1.004, 18, 12);
+    this.sphereWireMat = new THREE.MeshBasicMaterial({
+      color: '#b4cce0',
+      wireframe: true,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    this.sphereColliderWire = new THREE.Mesh(sphereWireGeo, this.sphereWireMat);
+    this.sphereColliderWire.position.copy(this.sphereColliderMesh.position);
+    this.sphereColliderWire.renderOrder = 6;
+    this.sandboxGroup.add(this.sphereColliderWire);
+
+    this.sandboxGroup.visible = this.sandboxControls.sandboxMode;
+  }
+
+  private getMaterialSet(): SolverMaterialSet {
+    return {
+      bellMat: this.bellMatHandle.material,
+      subMat: this.subMat,
+      gonadMat: this.gonadMat,
+      curtainMat: this.curtainMat,
+      tailMat: this.tailMat,
+      tentacleMat: this.tentacleMat,
+      xrayMat: this.xrayMat,
+    };
+  }
+
   private setupPostProcessing(renderer: THREE.WebGPURenderer): void {
-    // Skip multi-pass bloom on software rasterizers to keep frame pacing fluid
     if (this.isSoftwareGl) return;
     try {
       const pipeline = new THREE.RenderPipeline(renderer);
@@ -317,7 +436,6 @@ export class SamudraEngine {
       const bloomPass = bloom(sceneColor as any, 0.42, 0.48, 0.62);
       this.bloomNode = bloomPass;
 
-      // Subtle pelagic lens vignette in pure TSL
       const dist = screenUV.sub(0.5).length();
       const vig = float(1.0).sub(dist.mul(0.58)).clamp(0.45, 1.0);
       pipeline.outputNode = sceneColor.add(bloomPass).mul(vig);
@@ -329,62 +447,103 @@ export class SamudraEngine {
     }
   }
 
-  public rebuildAnatomy(recipe: SpecimenRecipe, immediateCamera: boolean = false): void {
+  public async rebuildAnatomy(recipe: SpecimenRecipe, immediateCamera: boolean = false): Promise<void> {
     this.currentRecipe = recipe;
-    if (!this.isInitialized || this.isDisposed) return;
-    this.disposeRigMeshes();
+    if (!this.isInitialized || this.isDisposed || !this.renderer) return;
 
-    const rig = buildHydrostaticRig(recipe.anatomy);
-    this.rig = rig;
+    const seq = ++this.solverSwapSeq;
+    const desiredKind = this.sandboxControls.sandboxMode ? this.sandboxControls.solverKind : 'particulate';
 
-    // Careful anatomical renderOrder guarantees zero harsh transparency sorting glitches:
-    // Tentacles (10) -> Oral Curtains (15) -> Gonad Core (20) -> Subumbrella (25) -> Outer Mesoglea Bell (30)
-    this.tentacleMeshes = rig.tentacleRuntimes.map((rt) => {
-      const mesh = new THREE.Mesh(rt.geometry, this.tentacleMat);
-      mesh.renderOrder = 10;
-      mesh.frustumCulled = false;
-      this.creatureGroup.add(mesh);
-      return mesh;
-    });
+    const nextSolver: IJellyfishSolver =
+      desiredKind === 'nedo' ? new NeDOSolver(this.renderer) : new ParticulateSolver();
 
-    this.tailMeshes = rig.tailRuntimes.map((rt) => {
-      const mesh = new THREE.Mesh(rt.geometry, this.tailMat);
-      mesh.renderOrder = 12;
-      mesh.frustumCulled = false;
-      this.creatureGroup.add(mesh);
-      return mesh;
-    });
+    try {
+      await nextSolver.init(
+        recipe.anatomy,
+        this.getMaterialSet(),
+        this.sandboxControls,
+        this.sandboxColliders,
+      );
+    } catch (err) {
+      console.error('[SamudraEngine] Solver init failed, falling back to ParticulateSolver:', err);
+      nextSolver.dispose();
+      const fallback = new ParticulateSolver();
+      await fallback.init(
+        recipe.anatomy,
+        this.getMaterialSet(),
+        this.sandboxControls,
+        this.sandboxColliders,
+      );
+      if (seq !== this.solverSwapSeq || this.isDisposed) {
+        fallback.dispose();
+        return;
+      }
+      this.mountSolver(fallback, recipe, immediateCamera);
+      return;
+    }
 
-    this.curtainMeshes = rig.curtainRuntimes.map((rt) => {
-      const mesh = new THREE.Mesh(rt.geometry, this.curtainMat);
-      mesh.renderOrder = 15;
-      mesh.frustumCulled = false;
-      this.creatureGroup.add(mesh);
-      return mesh;
-    });
+    if (seq !== this.solverSwapSeq || this.isDisposed) {
+      nextSolver.dispose();
+      return;
+    }
 
-    this.gonadMesh = new THREE.Mesh(rig.gonadGeometry, this.gonadMat);
-    this.gonadMesh.renderOrder = 20;
-    this.gonadMesh.frustumCulled = false;
-    this.creatureGroup.add(this.gonadMesh);
+    this.mountSolver(nextSolver, recipe, immediateCamera);
+  }
 
-    this.subMesh = new THREE.Mesh(rig.subumbrellaGeometry, this.subMat);
-    this.subMesh.renderOrder = 25;
-    this.subMesh.frustumCulled = false;
-    this.creatureGroup.add(this.subMesh);
+  private mountSolver(
+    nextSolver: IJellyfishSolver,
+    recipe: SpecimenRecipe,
+    immediateCamera: boolean,
+  ): void {
+    if (this.solver) {
+      this.creatureGroup.remove(this.solver.rootGroup);
+      this.solver.dispose();
+    }
+    this.solver = nextSolver;
+    this.creatureGroup.add(nextSolver.rootGroup);
 
-    this.bellMesh = new THREE.Mesh(rig.bellGeometry, this.bellMatHandle.material);
-    this.bellMesh.renderOrder = 30;
-    this.bellMesh.frustumCulled = false;
-    this.creatureGroup.add(this.bellMesh);
+    if (nextSolver.xrayLines) {
+      nextSolver.xrayLines.visible = recipe.hydrodynamics.showPhysicsXray;
+    }
 
-    this.xrayLines = new THREE.LineSegments(rig.xrayLineGeometry, this.xrayMat);
-    this.xrayLines.renderOrder = 40;
-    this.xrayLines.visible = recipe.hydrodynamics.showPhysicsXray;
-    this.xrayLines.frustumCulled = false;
-    this.creatureGroup.add(this.xrayLines);
-
+    this.emitMetricsNow();
     this.frameCreature(immediateCamera);
+  }
+
+  public async setSandboxState(next: SandboxControlsState): Promise<void> {
+    const prev = this.sandboxControls;
+    const prevEffectiveKind = prev.sandboxMode ? prev.solverKind : 'particulate';
+    const nextEffectiveKind = next.sandboxMode ? next.solverKind : 'particulate';
+    const modeChanged = prev.sandboxMode !== next.sandboxMode;
+
+    this.sandboxControls = { ...next };
+    this.sandboxColliders.enabled = next.sandboxMode;
+    this.sandboxGroup.visible = next.sandboxMode;
+
+    if (!this.isInitialized || this.isDisposed) return;
+
+    // Disable autoRotate in sandbox mode so dragging the sphere obstacle feels rock-steady
+    if (this.controls) {
+      this.controls.autoRotate =
+        !this.isSoftwareGl && !next.sandboxMode && this.currentRecipe.hydrodynamics.autoOrbit;
+    }
+
+    if (prevEffectiveKind !== nextEffectiveKind) {
+      await this.rebuildAnatomy(this.currentRecipe, false);
+    } else if (this.solver) {
+      this.solver.updateColliders(this.sandboxColliders);
+      this.solver.applySandboxConfig(this.sandboxControls);
+      if (modeChanged) {
+        this.frameCreature(false);
+      }
+      this.emitMetricsNow();
+    }
+  }
+
+  public resetSandboxDrop(): void {
+    if (!this.isInitialized || this.isDisposed || !this.solver) return;
+    this.solver.resetDrop(this.sandboxColliders, this.sandboxControls);
+    this.emitMetricsNow();
   }
 
   /** Instant 60fps TSL uniform sync (ZERO geometry or shader rebuild!) */
@@ -417,7 +576,6 @@ export class SamudraEngine {
       this.bloomNode.strength.value = optics.bloomStrength;
     }
 
-    // Water zone atmosphere & lighting
     const zone = WATER_ZONE_CONFIG[hydrodynamics.waterZone];
     if (this.backdropHandle) {
       this.backdropHandle.uTopColor.value.set(zone.topColor);
@@ -440,21 +598,24 @@ export class SamudraEngine {
     }
 
     if (this.controls) {
-      this.controls.autoRotate = !this.isSoftwareGl && hydrodynamics.autoOrbit;
+      this.controls.autoRotate =
+        !this.isSoftwareGl && !this.sandboxControls.sandboxMode && hydrodynamics.autoOrbit;
     }
-    if (this.xrayLines) {
-      this.xrayLines.visible = hydrodynamics.showPhysicsXray;
+    if (this.solver?.xrayLines) {
+      this.solver.xrayLines.visible = hydrodynamics.showPhysicsXray;
     }
   }
 
-  /** Trigger a living bioluminescent excitation wave radiating from any 3D point on the organism */
   public triggerBiolumePulse(worldOrigin?: THREE.Vector3): void {
     if (!this.isInitialized || this.isDisposed) return;
     if (worldOrigin) {
       this.uniforms.uTouchOrigin.value.copy(worldOrigin);
     } else {
-      const bellY = (this.rig?.pinRestY.mid ?? 18) + (this.rig?.surgeY ?? 0) + 4;
-      this.uniforms.uTouchOrigin.value.set(0, bellY, this.currentRecipe.anatomy.bellRadius * 0.7);
+      this.uniforms.uTouchOrigin.value.set(
+        0,
+        this.creatureCenter.y + 12 + this.lastSurgeY * 0.4,
+        this.currentRecipe.anatomy.bellRadius * 0.7,
+      );
     }
     this.touchAge = 0;
     this.touchStrength = 1.15;
@@ -468,23 +629,27 @@ export class SamudraEngine {
   }
 
   private frameCreature(immediate: boolean): void {
-    if (!this.rig || !this.camera || !this.controls) return;
-    this._box.makeEmpty();
-    const pos = this.rig.system.positions;
-    for (let i = 0; i < pos.length; i += 3) {
-      const x = pos[i];
-      const y = pos[i + 1];
-      const z = pos[i + 2];
-      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-        this._v1.set(x, y, z);
-        this._box.expandByPoint(this._v1);
-      }
-    }
-    if (this._box.isEmpty()) return;
+    if (!this.solver || !this.camera || !this.controls) return;
+    if (!this.solver.getFramingBox(this._box)) return;
 
     this._box.getSize(this._v1);
     this._box.getCenter(this._v2);
-    // Focus gracefully slightly above geometric center so the glass bell & glowing gonads command the frame
+
+    if (this.sandboxControls.sandboxMode) {
+      // Frame the entire collider arena (floor plane, raised ledge, draggable sphere, AND jellyfish!)
+      this.creatureCenter.set(4, this.sandboxColliders.floorY + 34, 0);
+      const fitDist = 178;
+      if (immediate) {
+        this.controls.target.copy(this.creatureCenter);
+        this.camera.position.set(16, this.sandboxColliders.floorY + 56, fitDist);
+        this.controls.update();
+        this.targetDistance = null;
+      } else {
+        this.targetDistance = fitDist;
+      }
+      return;
+    }
+
     const bellTopY = this._box.max.y;
     const targetY = THREE.MathUtils.lerp(this._v2.y, bellTopY - 18, 0.42);
     this.creatureCenter.set(0, targetY, 0);
@@ -521,40 +686,105 @@ export class SamudraEngine {
     }
   };
 
-  private handlePointerDown = (e: PointerEvent): void => {
-    this.isPointerDragging = true;
-    this.pointerDownPos.set(e.clientX, e.clientY);
-  };
-
-  private handlePointerMove = (e: PointerEvent): void => {
-    if (!this.rig || !this.camera) return;
+  private updatePointerNdc(e: PointerEvent): boolean {
     const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
+    if (rect.width <= 0 || rect.height <= 0) return false;
     this.pointerNdc.set(
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
+    return true;
+  }
 
-    // Only inject hydrodynamic water wake when sweeping gently over the canvas (never fight OrbitControls drag!)
-    if (this.isPointerDragging) {
+  private handlePointerDown = (e: PointerEvent): void => {
+    this.isPointerDragging = true;
+    this.pointerDownPos.set(e.clientX, e.clientY);
+
+    // In Sandbox Mode, raycast the mouse-draggable sphere collider first!
+    if (
+      this.sandboxControls.sandboxMode &&
+      this.sphereColliderMesh &&
+      this.camera &&
+      this.updatePointerNdc(e)
+    ) {
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hits = this.raycaster.intersectObject(this.sphereColliderMesh, false);
+      if (hits.length > 0) {
+        this.isDraggingSphere = true;
+        this.controls.enabled = false;
+        this.camera.getWorldDirection(this._v1).negate();
+        this.sphereDragPlane.setFromNormalAndCoplanarPoint(
+          this._v1,
+          this.sphereColliderMesh.position,
+        );
+        if (this.raycaster.ray.intersectPlane(this.sphereDragPlane, this._v2)) {
+          this.sphereDragOffset.copy(this.sphereColliderMesh.position).sub(this._v2);
+        } else {
+          this.sphereDragOffset.set(0, 0, 0);
+        }
+        if (this.sphereWireMat) {
+          this.sphereWireMat.color.set('#7ce8ff');
+          this.sphereWireMat.opacity = 0.85;
+        }
+        this.canvas.setPointerCapture?.(e.pointerId);
+        if (!this.hasInteracted) {
+          this.hasInteracted = true;
+          this.callbacks.onFirstInteract?.();
+        }
+      }
+    }
+  };
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (!this.camera || !this.updatePointerNdc(e)) return;
+
+    // 1. Live dragging of the analytic sphere collider directly into JELLY!
+    if (this.isDraggingSphere && this.sphereColliderMesh && this.sphereColliderWire) {
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      if (this.raycaster.ray.intersectPlane(this.sphereDragPlane, this._v2)) {
+        this._v2.add(this.sphereDragOffset);
+        const minY = this.sandboxColliders.floorY + this.sandboxColliders.sphereRadius;
+        const maxY = this.sandboxColliders.floorY + 95;
+        const clampedX = Math.max(-60, Math.min(60, this._v2.x));
+        const clampedY = Math.max(minY, Math.min(maxY, this._v2.y));
+        const clampedZ = Math.max(-55, Math.min(55, this._v2.z));
+
+        this.sandboxColliders.sphereCenter = [clampedX, clampedY, clampedZ];
+        this.sphereColliderMesh.position.set(clampedX, clampedY, clampedZ);
+        this.sphereColliderWire.position.set(clampedX, clampedY, clampedZ);
+        this.solver?.updateColliders(this.sandboxColliders);
+      }
+      return;
+    }
+
+    // 2. Hover highlight on the draggable sphere collider in Sandbox Mode
+    if (this.sandboxControls.sandboxMode && !this.isPointerDragging && this.sphereColliderMesh) {
+      this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+      const hitSphere = this.raycaster.intersectObject(this.sphereColliderMesh, false).length > 0;
+      if (hitSphere !== this.isHoveringSphere) {
+        this.isHoveringSphere = hitSphere;
+        if (this.sphereWireMat) {
+          this.sphereWireMat.color.set(hitSphere ? '#7ce8ff' : '#b4cce0');
+          this.sphereWireMat.opacity = hitSphere ? 0.72 : 0.48;
+        }
+      }
+    }
+
+    if (this.isPointerDragging || !this.solver) {
       this.hasLastCursor = false;
       return;
     }
 
+    // 3. Hydrodynamic water sweep wake
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    // Project onto camera-facing plane passing through creature center
     this.camera.getWorldDirection(this._v1).negate();
     this.interactionPlane.setFromNormalAndCoplanarPoint(this._v1, this.creatureCenter);
     if (this.raycaster.ray.intersectPlane(this.interactionPlane, this._v2)) {
       if (this.hasLastCursor) {
         this._v3.copy(this._v2).sub(this.lastCursorWorld);
-        // Clamp velocity to avoid extreme force spikes on fast mouse flicks
         const speed = this._v3.length();
         if (speed > 8) this._v3.multiplyScalar(8 / speed);
-        this.rig.vortexForce.cursorPos.copy(this._v2);
-        this.rig.vortexForce.cursorVel.lerp(this._v3, 0.5);
-        this.rig.vortexForce.cursorActive = true;
+        this.solver.applyCursorWake(this._v2, this._v3, true);
         this.cursorDecay = 1.0;
       }
       this.lastCursorWorld.copy(this._v2);
@@ -563,17 +793,28 @@ export class SamudraEngine {
   };
 
   private handlePointerUp = (e: PointerEvent): void => {
+    const wasDraggingSphere = this.isDraggingSphere;
     this.isPointerDragging = false;
+    this.isDraggingSphere = false;
+    if (wasDraggingSphere) {
+      this.controls.enabled = true;
+      if (this.sphereWireMat) {
+        this.sphereWireMat.color.set(this.isHoveringSphere ? '#7ce8ff' : '#b4cce0');
+        this.sphereWireMat.opacity = this.isHoveringSphere ? 0.72 : 0.48;
+      }
+      try {
+        this.canvas.releasePointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore if not captured
+      }
+      return;
+    }
+
     const moveDist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-    // Clean click (< 6px drag) triggers a real 3D bioluminescent wave from the exact hit point!
-    if (moveDist < 6 && this.bellMesh && this.camera) {
-      const rect = this.canvas.getBoundingClientRect();
-      this.pointerNdc.set(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1,
-      );
+    const bellMesh = this.solver?.bellMesh;
+    if (moveDist < 6 && bellMesh && this.camera && this.updatePointerNdc(e)) {
       this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-      const hits = this.raycaster.intersectObject(this.bellMesh, false);
+      const hits = this.raycaster.intersectObject(bellMesh, false);
       if (hits.length > 0) {
         this.triggerBiolumePulse(hits[0].point);
       } else {
@@ -589,6 +830,10 @@ export class SamudraEngine {
   private handlePointerLeave = (): void => {
     this.isPointerDragging = false;
     this.hasLastCursor = false;
+    if (this.isDraggingSphere) {
+      this.isDraggingSphere = false;
+      this.controls.enabled = true;
+    }
   };
 
   private handleResize = (): void => {
@@ -609,6 +854,16 @@ export class SamudraEngine {
     }
   };
 
+  private emitMetricsNow(): void {
+    if (!this.solver || !this.callbacks.onMetrics) return;
+    const base = this.solver.getMetrics();
+    this.callbacks.onMetrics({
+      ...base,
+      fps: Math.round(this.currentFps),
+      advanceMs: Number(this.smoothAdvanceMs.toFixed(2)),
+    });
+  }
+
   private start(): void {
     if (this.isRunning || this.isDisposed) return;
     this.isRunning = true;
@@ -619,7 +874,6 @@ export class SamudraEngine {
   private scheduleNextFrame(): void {
     if (!this.isRunning || this.isDisposed) return;
     if (this.isSoftwareGl) {
-      // Pace cleanly on software WebGL/WebGPU fallback so browser UI stays responsive
       const gl = this.canvas.getContext('webgl2');
       if (gl && typeof gl.fenceSync === 'function') {
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -651,13 +905,21 @@ export class SamudraEngine {
     this.lastTimeMs = now;
     const dtSec = dtMs * 0.001;
 
+    // Live smoothed FPS counter
+    this.fpsAccum += dtMs;
+    this.fpsFrames++;
+    if (this.fpsAccum >= 250) {
+      this.currentFps = (this.fpsFrames * 1000) / this.fpsAccum;
+      this.fpsAccum = 0;
+      this.fpsFrames = 0;
+    }
+
     // Decay cursor hydrodynamic impulse smoothly
-    if (this.rig) {
+    if (this.solver) {
       if (this.cursorDecay > 0.01) {
         this.cursorDecay *= Math.exp(-dtSec * 4.5);
-        this.rig.vortexForce.cursorVel.multiplyScalar(0.88);
       } else {
-        this.rig.vortexForce.cursorActive = false;
+        this.solver.applyCursorWake(this._v1, this._v2, false);
       }
     }
 
@@ -669,38 +931,38 @@ export class SamudraEngine {
       this.uniforms.uTouchStrength.value = this.touchStrength;
     }
 
-    // Step unified Particulate.js hydrostatic physics at fixed 30Hz + GPU sub-frame interpolation
-    const hydro = this.currentRecipe.hydrodynamics;
-    if (hydro.playing && this.rig) {
-      const scaledMs = dtMs * (0.45 + hydro.pulseTempo * 1.15);
-      this.simTime += scaledMs * 0.001;
-      this.physicsAccumulator += scaledMs;
-
-      let subSteps = 0;
-      while (this.physicsAccumulator >= this.fixedPhysicsMs && subSteps < 3) {
-        stepHydrostaticRig(
-          this.rig,
-          this.simTime,
-          this.fixedPhysicsMs * 0.001,
-          hydro.strokePower,
-          hydro.vortexStrength,
-        );
-        this.physicsAccumulator -= this.fixedPhysicsMs;
-        subSteps++;
+    // Step active solver (Particulate CPU or NeDO WebGPU)
+    if (this.solver) {
+      const hydro = this.currentRecipe.hydrodynamics;
+      if (hydro.playing) {
+        this.simTime += dtSec * (0.45 + hydro.pulseTempo * 1.15);
       }
-
-      const stepProgress = Math.max(0, Math.min(1, this.physicsAccumulator / this.fixedPhysicsMs));
-      this.uniforms.uStepProgress.value = stepProgress;
+      const res = this.solver.step(
+        dtSec,
+        this.simTime,
+        this.currentRecipe,
+        this.sandboxControls,
+        this.sandboxColliders,
+      );
+      this.uniforms.uStepProgress.value = res.stepProgress;
       this.uniforms.uTime.value = this.simTime;
-      this.uniforms.uContractWave.value = this.rig.contractPulse;
-      // Sub-frame interpolated propulsion distance keeps downward plankton stream silky smooth at 60fps+
-      this.uniforms.uSwimDistance.value =
-        this.rig.swimDistance + this.rig.swimVelocity * (this.physicsAccumulator * 0.001);
+      this.uniforms.uContractWave.value = res.contractPulse;
+      this.uniforms.uSwimDistance.value = res.swimDistance;
+      this.uniforms.uLocalPosScale.value = res.localPosScale;
+      this.uniforms.uBellCenterY.value = res.bellCenterY;
+      this.lastSurgeY = res.surgeY;
+      this.smoothAdvanceMs =
+        this.smoothAdvanceMs === 0 ? res.advanceMs : this.smoothAdvanceMs * 0.85 + res.advanceMs * 0.15;
+
+      if (now - this.lastMetricsEmitMs > 240) {
+        this.lastMetricsEmitMs = now;
+        this.emitMetricsNow();
+      }
     }
 
-    // Relaxed camera tracking lets the organism's upward jet lunge & coasting glide read clearly in frame
-    const surgeY = this.rig?.surgeY ?? 0;
-    this._v1.set(this.creatureCenter.x, this.creatureCenter.y + surgeY * 0.12, this.creatureCenter.z);
+    // Relaxed camera tracking
+    const trackSurge = this.sandboxControls.sandboxMode ? 0 : this.lastSurgeY * 0.12;
+    this._v1.set(this.creatureCenter.x, this.creatureCenter.y + trackSurge, this.creatureCenter.z);
     this.controls.target.lerp(this._v1, 1 - Math.exp(-2.6 * dtSec));
 
     if (this.targetDistance !== null) {
@@ -718,21 +980,20 @@ export class SamudraEngine {
     this.controls.update();
 
     // ── PASS 1: TRUE INTERNAL-ORGAN REFRACTION CAPTURE ──
-    // Hide ONLY the outer mesoglea bell shell so the refraction target captures the pelagic
-    // water column, overhead light shafts, glowing 4-fold gonads, ruffled silk oral curtains,
-    // and trailing beaded tentacles — then Pass 2 bends & disperses them through the bell!
-    if (this.refractionTarget && this.bellMesh && this.currentRecipe.optics.refractionStrength > 0.02) {
-      const prevVis = this.bellMesh.visible;
-      const prevXray = this.xrayLines?.visible ?? false;
-      this.bellMesh.visible = false;
-      if (this.xrayLines) this.xrayLines.visible = false;
+    const bellMesh = this.solver?.bellMesh ?? null;
+    const xrayLines = this.solver?.xrayLines ?? null;
+    if (this.refractionTarget && bellMesh && this.currentRecipe.optics.refractionStrength > 0.02) {
+      const prevVis = bellMesh.visible;
+      const prevXray = xrayLines?.visible ?? false;
+      bellMesh.visible = false;
+      if (xrayLines) xrayLines.visible = false;
 
       this.renderer.setRenderTarget(this.refractionTarget);
       this.renderer.render(this.scene, this.camera);
       this.renderer.setRenderTarget(null);
 
-      this.bellMesh.visible = prevVis;
-      if (this.xrayLines) this.xrayLines.visible = prevXray;
+      bellMesh.visible = prevVis;
+      if (xrayLines) xrayLines.visible = prevXray;
       this.bellMatHandle.setRefractionTexture(this.refractionTarget.texture);
     }
 
@@ -751,32 +1012,6 @@ export class SamudraEngine {
     this.scheduleNextFrame();
   }
 
-  private disposeRigMeshes(): void {
-    const removeMesh = (m: THREE.Object3D | null) => {
-      if (m) this.creatureGroup.remove(m);
-    };
-    removeMesh(this.bellMesh);
-    removeMesh(this.subMesh);
-    removeMesh(this.gonadMesh);
-    removeMesh(this.xrayLines);
-    for (const m of this.curtainMeshes) removeMesh(m);
-    for (const m of this.tailMeshes) removeMesh(m);
-    for (const m of this.tentacleMeshes) removeMesh(m);
-
-    this.bellMesh = null;
-    this.subMesh = null;
-    this.gonadMesh = null;
-    this.xrayLines = null;
-    this.curtainMeshes = [];
-    this.tailMeshes = [];
-    this.tentacleMeshes = [];
-
-    if (this.rig) {
-      disposeHydrostaticRig(this.rig);
-      this.rig = null;
-    }
-  }
-
   public dispose(): void {
     this.isDisposed = true;
     this.isRunning = false;
@@ -793,7 +1028,27 @@ export class SamudraEngine {
     this.controls?.removeEventListener('start', this.handleControlsStart);
     this.controls?.dispose();
 
-    this.disposeRigMeshes();
+    if (this.solver) {
+      this.creatureGroup.remove(this.solver.rootGroup);
+      this.solver.dispose();
+      this.solver = null;
+    }
+
+    const disposeObj = (m: THREE.Mesh | THREE.LineSegments | null) => {
+      if (!m) return;
+      m.geometry.dispose();
+      if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
+      else m.material.dispose();
+    };
+    disposeObj(this.floorMesh);
+    disposeObj(this.ledgeMesh);
+    disposeObj(this.ledgeWire);
+    disposeObj(this.sphereColliderMesh);
+    disposeObj(this.sphereColliderWire);
+    if (this.floorGrid) {
+      this.floorGrid.geometry.dispose();
+      (this.floorGrid.material as THREE.Material).dispose();
+    }
 
     this.backdropMesh?.geometry.dispose();
     this.backdropHandle?.material.dispose();
