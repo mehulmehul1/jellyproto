@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import type RAPIER from '@dimforge/rapier3d-compat';
 import type { GrindRailSpec } from './PlaygroundBuilder';
+import { HumanoidRig } from './HumanoidRig';
 
 export type LocomotionMode = 'foot' | 'skateboard';
 export type CameraViewMode = 'thirdPerson' | 'firstPerson';
@@ -152,20 +153,11 @@ export class PlayerController {
   private currentFov = 72;
   private cameraRoll = 0;
   private wheelSpin = 0;
-  private walkStridePhase = 0;
+  private actorYaw = 0;
 
-  // Articulated 3D Mehul Character + Skateboard + Armor Knee/Board Cushions + Grind/Slide Sparks
+  // Real Skeletal Rigged 3D Human Character (Xbot.glb) + Skateboard + Armor Cushions + Grind Sparks
   private actorRoot = new THREE.Group();
-  private charPivot = new THREE.Group();
-  private torsoGroup = new THREE.Group();
-  private headGroup = new THREE.Group();
-  private leftLegPivot = new THREE.Group();
-  private rightLegPivot = new THREE.Group();
-  private leftKneePivot = new THREE.Group();
-  private rightKneePivot = new THREE.Group();
-  private leftArmPivot = new THREE.Group();
-  private rightArmPivot = new THREE.Group();
-  private kneeArmorPods: THREE.Mesh[] = [];
+  private humanoidRig!: HumanoidRig;
 
   private boardGroup = new THREE.Group();
   private boardVisualPivot = new THREE.Group();
@@ -260,11 +252,12 @@ export class PlayerController {
     });
     this.ownedMats.push(this.armorCushionMat, this.sparkMat);
 
-    this.buildCharacterMesh();
+    this.humanoidRig = new HumanoidRig(this.armorCushionMat);
     this.buildSkateboardMesh();
     this.buildGrindSparks();
 
-    this.actorRoot.add(this.charPivot);
+    this.actorYaw = this.yaw + (this.mode === 'skateboard' ? Math.PI * 0.44 : 0);
+    this.actorRoot.add(this.humanoidRig.root);
     this.scene.add(this.actorRoot);
     this.scene.add(this.boardGroup);
     this.scene.add(this.sparkGroup);
@@ -314,125 +307,10 @@ export class PlayerController {
     return g;
   }
 
-  /**
-   * Articulated 12-part procedural street-skater character (Mehul) with moody architectural silhouette,
-   * limb pivots for kick-push / pump / carve / grind / parachute-hang / bail, and JELLY Armor knee wraps!
-   */
-  private buildCharacterMesh(): void {
-    const jacketMat = new THREE.MeshStandardMaterial({ color: '#1c2430', roughness: 0.72, metalness: 0.08 });
-    const collarMat = new THREE.MeshStandardMaterial({ color: '#2b3647', roughness: 0.65, metalness: 0.12 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: '#141921', roughness: 0.84, metalness: 0.04 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#dce4ee', roughness: 0.55, metalness: 0.05 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: '#a87b5c', roughness: 0.62, metalness: 0.02 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: '#111419', roughness: 0.88, metalness: 0.04 });
-    const packMat = new THREE.MeshStandardMaterial({ color: '#2e3846', roughness: 0.52, metalness: 0.22 });
-    const accentTrimMat = new THREE.MeshStandardMaterial({
-      color: '#63dcff',
-      emissive: '#1ca6d6',
-      emissiveIntensity: 0.75,
-      roughness: 0.3,
-    });
-    this.ownedMats.push(jacketMat, collarMat, pantsMat, shoeMat, skinMat, hairMat, packMat, accentTrimMat);
-
-    // Torso pivot positioned at hips (y = 0.88m)
-    this.torsoGroup.position.set(0, 0.88, 0);
-    this.charPivot.add(this.torsoGroup);
-
-    // Parka torso + collar + compact tech sling pack on back
-    const torsoMesh = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(0.4, 0.56, 0.24)), jacketMat);
-    torsoMesh.position.set(0, 0.28, 0);
-    torsoMesh.castShadow = true;
-    this.torsoGroup.add(torsoMesh);
-
-    const collar = new THREE.Mesh(this.trackG(new THREE.CylinderGeometry(0.11, 0.14, 0.1, 10)), collarMat);
-    collar.position.set(0, 0.58, 0);
-    this.torsoGroup.add(collar);
-
-    const slingPack = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(0.28, 0.38, 0.12)), packMat);
-    slingPack.position.set(0, 0.3, 0.16);
-    slingPack.castShadow = true;
-    this.torsoGroup.add(slingPack);
-
-    const packTrim = new THREE.Mesh(this.trackG(new THREE.BoxGeometry(0.22, 0.03, 0.02)), accentTrimMat);
-    packTrim.position.set(0, 0.42, 0.225);
-    this.torsoGroup.add(packTrim);
-
-    // Head + hair cap
-    this.headGroup.position.set(0, 0.68, 0);
-    this.torsoGroup.add(this.headGroup);
-    const headMesh = new THREE.Mesh(this.trackG(new THREE.SphereGeometry(0.115, 16, 12)), skinMat);
-    headMesh.castShadow = true;
-    this.headGroup.add(headMesh);
-    const hairMesh = new THREE.Mesh(
-      this.trackG(new THREE.SphereGeometry(0.122, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.58)),
-      hairMat,
-    );
-    hairMesh.position.set(0, 0.015, 0.015);
-    hairMesh.rotation.x = 0.22;
-    this.headGroup.add(hairMesh);
-
-    // Articulated Arms
-    const armGeo = this.trackG(new THREE.CapsuleGeometry(0.052, 0.44, 6, 10));
-    const handGeo = this.trackG(new THREE.SphereGeometry(0.048, 10, 8));
-
-    this.leftArmPivot.position.set(-0.26, 0.5, 0);
-    const lArm = new THREE.Mesh(armGeo, jacketMat);
-    lArm.position.set(0, -0.24, 0);
-    lArm.castShadow = true;
-    const lHand = new THREE.Mesh(handGeo, skinMat);
-    lHand.position.set(0, -0.5, 0);
-    this.leftArmPivot.add(lArm, lHand);
-    this.torsoGroup.add(this.leftArmPivot);
-
-    this.rightArmPivot.position.set(0.26, 0.5, 0);
-    const rArm = new THREE.Mesh(armGeo, jacketMat);
-    rArm.position.set(0, -0.24, 0);
-    rArm.castShadow = true;
-    const rHand = new THREE.Mesh(handGeo, skinMat);
-    rHand.position.set(0, -0.5, 0);
-    this.rightArmPivot.add(rArm, rHand);
-    this.torsoGroup.add(this.rightArmPivot);
-
-    // Articulated Legs + Knees + Sneakers + JELLY Viscoelastic Knee Armor Cushions!
-    const thighGeo = this.trackG(new THREE.CapsuleGeometry(0.072, 0.34, 6, 10));
-    const shinGeo = this.trackG(new THREE.CapsuleGeometry(0.06, 0.34, 6, 10));
-    const shoeGeo = this.trackG(new THREE.BoxGeometry(0.12, 0.09, 0.26));
-    const kneeArmorGeo = this.trackG(new THREE.SphereGeometry(0.115, 14, 10));
-
-    const buildLeg = (hipPivot: THREE.Group, kneePivot: THREE.Group, xOff: number) => {
-      hipPivot.position.set(xOff, 0.88, 0);
-      this.charPivot.add(hipPivot);
-
-      const thigh = new THREE.Mesh(thighGeo, pantsMat);
-      thigh.position.set(0, -0.21, 0);
-      thigh.castShadow = true;
-      hipPivot.add(thigh);
-
-      kneePivot.position.set(0, -0.43, 0);
-      hipPivot.add(kneePivot);
-
-      const shin = new THREE.Mesh(shinGeo, pantsMat);
-      shin.position.set(0, -0.21, 0);
-      shin.castShadow = true;
-      kneePivot.add(shin);
-
-      const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-      shoe.position.set(0, -0.41, -0.04);
-      shoe.castShadow = true;
-      kneePivot.add(shoe);
-
-      // Glowing JELLY Viscoelastic Knee Wrap pod (visible when Skate Armor wraps knees!)
-      const kneeArmor = new THREE.Mesh(kneeArmorGeo, this.armorCushionMat);
-      kneeArmor.position.set(0, -0.04, -0.02);
-      kneeArmor.scale.set(1.05, 1.45, 1.1);
-      kneeArmor.renderOrder = 24;
-      kneeArmor.visible = false;
-      kneePivot.add(kneeArmor);
-      this.kneeArmorPods.push(kneeArmor);
-    };
-
-    buildLeg(this.leftLegPivot, this.leftKneePivot, -0.115);
-    buildLeg(this.rightLegPivot, this.rightKneePivot, 0.115);
+  /** Load the real skeletal rigged 3D humanoid model (`Xbot.glb`) */
+  public async loadCharacterModel(): Promise<void> {
+    await this.humanoidRig.load('/models/Xbot.glb');
+    this.humanoidRig.setVisible(this.cameraView === 'thirdPerson');
   }
 
   /**
@@ -556,7 +434,7 @@ export class PlayerController {
   public toggleCameraView(): void {
     this.cameraView = this.cameraView === 'thirdPerson' ? 'firstPerson' : 'thirdPerson';
     this.state.cameraView = this.cameraView;
-    this.charPivot.visible = this.cameraView === 'thirdPerson';
+    this.humanoidRig.setVisible(this.cameraView === 'thirdPerson');
   }
 
   public getCameraView(): CameraViewMode {
@@ -566,6 +444,7 @@ export class PlayerController {
   public teleport(pos: THREE.Vector3, yaw: number): void {
     this.feetPos.copy(pos);
     this.yaw = yaw;
+    this.actorYaw = yaw + (this.mode === 'skateboard' ? Math.PI * 0.44 : 0);
     this.pitch = this.cameraView === 'thirdPerson' ? -0.18 : -0.1;
     this.vel.set(0, 0, 0);
     this.grinding = false;
@@ -1202,9 +1081,6 @@ export class PlayerController {
     this.ollieBoardPitch = THREE.MathUtils.damp(this.ollieBoardPitch, 0, 9.0, dt);
 
     const speedMs = Math.hypot(this.vel.x, this.vel.z);
-    if (this.mode === 'foot' && this.grounded && speedMs > 0.4) {
-      this.walkStridePhase += speedMs * dt * 2.1;
-    }
 
     // Smooth eye height & FOV
     const crouchDrop = this.ollieCharging
@@ -1273,73 +1149,51 @@ export class PlayerController {
     const speedMs = Math.hypot(this.vel.x, this.vel.z);
     const onBoard = this.mode === 'skateboard';
 
-    // ── 1. UPDATE ARTICULATED 3D MEHUL CHARACTER (Visible in Third-Person!) ──
-    this.charPivot.visible = this.cameraView === 'thirdPerson';
+    // ── 1. UPDATE REAL SKELETAL RIGGED 3D HUMAN (Xbot.glb + Additive Skinning Blending) ──
+    const targetArmorAlpha = armorActive ? 0.66 : 0.0;
+    this.armorCushionMat.opacity = THREE.MathUtils.damp(this.armorCushionMat.opacity, targetArmorAlpha, 11, dt);
+    const showArmor = this.armorCushionMat.opacity > 0.02;
+
     this.actorRoot.position.set(
       this.feetPos.x,
-      this.feetPos.y + (onBoard ? 0.1 + this.suspBounceY + this.olliePopAnim * 0.14 : 0),
+      this.feetPos.y + (onBoard ? 0.105 + this.suspBounceY + this.olliePopAnim * 0.14 : 0),
       this.feetPos.z,
     );
 
-    // Sideways skater stance vs forward walking stance + powerslide hip twist / grind angle
+    // Sideways skater stance vs forward walking stance + smooth shortest-angle yaw damping
     const targetStanceYaw = onBoard
       ? this.yaw + Math.PI * 0.44 + this.powerslideAngle * 0.85 + (this.grinding ? this.grindBoardYawOffset * 0.65 : 0)
       : this.yaw;
-    this.actorRoot.rotation.y = targetStanceYaw;
+    let yawDiff = targetStanceYaw - this.actorYaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    this.actorYaw += yawDiff * (1 - Math.exp(-16 * dt));
+    this.actorRoot.rotation.y = this.actorYaw;
 
-    // Procedural crouch, kick-push, pump, grind-balance, parachute-hang & bail pose!
-    const crouchAmt =
-      this.bailTimer > 0
-        ? 0.58
-        : this.ollieCharging
-          ? 0.2 + this.ollieCharge * 0.55
-          : this.pumping
-            ? 0.45
-            : !this.grounded && !parachuteActive
-              ? 0.35
-              : 0.08;
+    const kickAnimProgress =
+      this.kickAnimTimer > 0 ? Math.sin((this.kickAnimTimer / 0.38) * Math.PI) : 0;
 
-    this.charPivot.position.y = -crouchAmt * 0.36;
-    this.torsoGroup.rotation.x = this.bailTimer > 0 ? 0.62 : crouchAmt * 0.42 + (this.powersliding ? -0.22 : 0);
-    this.torsoGroup.rotation.z = onBoard
-      ? -this.truckLean * 0.28 + (this.grinding ? this.grindBalance * 0.32 : 0)
-      : -this.cameraRoll * 2.5;
-
-    if (parachuteActive) {
-      // Arms raised slightly holding beneath JELLY's overhead parachute canopy, legs gently dangling!
-      this.leftArmPivot.rotation.set(-2.35, 0, -0.35);
-      this.rightArmPivot.rotation.set(-2.35, 0, 0.35);
-      const sway = Math.sin(performance.now() * 0.004) * 0.14;
-      this.leftLegPivot.rotation.set(0.18 + sway, 0, 0);
-      this.rightLegPivot.rotation.set(0.24 - sway, 0, 0);
-      this.leftKneePivot.rotation.set(0.25, 0, 0);
-      this.rightKneePivot.rotation.set(0.32, 0, 0);
-    } else if (onBoard) {
-      // Skate stance: knees bent for crouch/ollie/pump; back leg swings cleanly on rhythmic kick-push!
-      const kneeBend = 0.24 + crouchAmt * 1.15;
-      const kickSwing = this.kickAnimTimer > 0 ? Math.sin((this.kickAnimTimer / 0.38) * Math.PI) : 0;
-
-      this.leftLegPivot.rotation.set(-kneeBend * 0.55, 0, -0.16);
-      this.leftKneePivot.rotation.set(kneeBend, 0, 0);
-
-      this.rightLegPivot.rotation.set(-kneeBend * 0.55 + kickSwing * 0.85, 0, 0.16);
-      this.rightKneePivot.rotation.set(kneeBend + kickSwing * 0.35, 0, 0);
-
-      // Arms out for balance on grinds / ollies / carves
-      const armSpread = this.grinding ? 1.15 : !this.grounded ? 0.95 : 0.34 + Math.abs(this.truckLean) * 0.45;
-      this.leftArmPivot.rotation.set(0.25 - kickSwing * 0.4, 0, -armSpread - (this.grinding ? this.grindBalance * 0.3 : 0));
-      this.rightArmPivot.rotation.set(-0.2 + kickSwing * 0.5, 0, armSpread - (this.grinding ? this.grindBalance * 0.3 : 0));
-    } else {
-      // Walking / sprinting stride cycle
-      const strideAmp = this.grounded ? Math.min(0.85, speedMs * 0.1) : 0.3;
-      const s = Math.sin(this.walkStridePhase);
-      this.leftLegPivot.rotation.set(s * strideAmp, 0, 0);
-      this.rightLegPivot.rotation.set(-s * strideAmp, 0, 0);
-      this.leftKneePivot.rotation.set(Math.max(0, -s * strideAmp * 0.8) + crouchAmt * 0.8, 0, 0);
-      this.rightKneePivot.rotation.set(Math.max(0, s * strideAmp * 0.8) + crouchAmt * 0.8, 0, 0);
-      this.leftArmPivot.rotation.set(-s * strideAmp * 0.75, 0, -0.12);
-      this.rightArmPivot.rotation.set(s * strideAmp * 0.75, 0, 0.12);
-    }
+    this.humanoidRig.update(dt, {
+      mode: this.mode,
+      speedMs,
+      grounded: this.grounded,
+      crouching: this.keys.has('KeyC') || this.pumping || this.ollieCharging,
+      sprinting: this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'),
+      ollieCharging: this.ollieCharging,
+      ollieCharge: this.ollieCharge,
+      olliePopAnim: this.olliePopAnim,
+      pumping: this.pumping,
+      powersliding: this.powersliding,
+      grinding: this.grinding,
+      grindBalance: this.grindBalance,
+      truckLean: this.truckLean,
+      kickAnimProgress,
+      bailing: this.bailTimer > 0,
+      parachuteActive,
+      armorActive,
+      armorOpacity: this.armorCushionMat.opacity,
+      visible: this.cameraView === 'thirdPerson',
+    });
 
     // ── 2. UPDATE 4-WHEEL SUSPENDED 3D SKATEBOARD ──
     this.boardGroup.visible = onBoard;
@@ -1375,15 +1229,9 @@ export class PlayerController {
       }
     }
 
-    // ── 3. JELLY VISCOELASTIC ARMOR KNEE & BOARD CUSHIONS ──
-    const targetArmorAlpha = armorActive ? 0.66 : 0.0;
-    this.armorCushionMat.opacity = THREE.MathUtils.damp(this.armorCushionMat.opacity, targetArmorAlpha, 11, dt);
-    const showArmor = this.armorCushionMat.opacity > 0.02;
+    // ── 3. JELLY VISCOELASTIC ARMOR BOARD CUSHIONS (Knee wraps updated inside HumanoidRig!) ──
     for (let i = 0; i < this.boardArmorCushions.length; i++) {
       this.boardArmorCushions[i].visible = showArmor && onBoard;
-    }
-    for (let i = 0; i < this.kneeArmorPods.length; i++) {
-      this.kneeArmorPods[i].visible = showArmor && this.cameraView === 'thirdPerson';
     }
 
     // ── 4. GRIND & POWERSLIDE SPARK STREAKS ──
@@ -1495,6 +1343,7 @@ export class PlayerController {
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock?.();
     }
+    this.humanoidRig.dispose();
     this.scene.remove(this.actorRoot);
     this.scene.remove(this.boardGroup);
     this.scene.remove(this.sparkGroup);

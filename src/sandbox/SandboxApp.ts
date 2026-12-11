@@ -184,12 +184,15 @@ export class SandboxApp {
         },
       );
 
-      // 4. Create Live Volumetric NeDO WebGPU + TSL Jellyfish Companion
+      // 4. Load Real Skeletal Rigged Human (`Xbot.glb`) & Live Volumetric NeDO WebGPU Jellyfish Companion in parallel
       this.jelly = new JellyCompanion(renderer, this.scene, this.camera);
       if (this.refractionTarget) {
         this.jelly.setRefractionTexture(this.refractionTarget.texture);
       }
-      await this.jelly.init(this.playground.nedoColliders, this.playground.spawnPosition);
+      await Promise.all([
+        this.player.loadCharacterModel(),
+        this.jelly.init(this.playground.nedoColliders, this.playground.spawnPosition),
+      ]);
       if (this.isDisposed) return;
 
       this.backendLabel = isWebGPU ? 'WebGPU · Rapier3D · NeDO' : 'WebGL · Rapier3D · NeDO';
