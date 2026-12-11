@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Layers } from 'lucide-react';
+import { Box, Compass, Layers } from 'lucide-react';
 import { StudioDock, type StudioTab } from './components/StudioDock';
 import { NedoSandboxDock } from './components/NedoSandboxDock';
+import { SandboxPlaygroundView } from './components/SandboxPlaygroundView';
 import { SamudraEngine } from './samudra/engine/SamudraEngine';
 import {
   createDefaultSandboxControls,
@@ -18,16 +19,62 @@ import {
   type SpecimenRecipe,
 } from './samudra/types';
 
-function readInitialSandboxMode(): boolean {
+type AppRouteMode = 'studio' | 'nedo-test' | 'sandbox';
+
+function readInitialRouteMode(): AppRouteMode {
   try {
-    const params = new URLSearchParams(window.location.search);
-    return params.get('mode') === 'nedo-test';
+    const mode = new URLSearchParams(window.location.search).get('mode');
+    if (mode === 'sandbox') return 'sandbox';
+    if (mode === 'nedo-test') return 'nedo-test';
+    return 'studio';
   } catch {
-    return false;
+    return 'studio';
+  }
+}
+
+function syncUrlMode(mode: AppRouteMode): void {
+  try {
+    const url = new URL(window.location.href);
+    if (mode === 'studio') url.searchParams.delete('mode');
+    else url.searchParams.set('mode', mode);
+    window.history.replaceState({}, '', url.toString());
+  } catch {
+    // Ignore history restrictions in sandboxed iframes
   }
 }
 
 export default function App() {
+  const [routeMode, setRouteMode] = useState<AppRouteMode>(() => readInitialRouteMode());
+
+  const navigateRoute = useCallback((next: AppRouteMode) => {
+    syncUrlMode(next);
+    setRouteMode(next);
+  }, []);
+
+  if (routeMode === 'sandbox') {
+    return (
+      <SandboxPlaygroundView
+        onExitToStudio={() => navigateRoute('studio')}
+        onSwitchToNedoTest={() => navigateRoute('nedo-test')}
+      />
+    );
+  }
+
+  return (
+    <SamudraStudioView
+      initialNedoTest={routeMode === 'nedo-test'}
+      onSyncRoute={navigateRoute}
+    />
+  );
+}
+
+function SamudraStudioView({
+  initialNedoTest,
+  onSyncRoute,
+}: {
+  initialNedoTest: boolean;
+  onSyncRoute: (mode: AppRouteMode) => void;
+}) {
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<SamudraEngine | null>(null);
   const lastAnatomyKeyRef = useRef<string>('');
@@ -36,7 +83,7 @@ export default function App() {
     cloneRecipe(SPECIES_PRESETS[0].recipe),
   );
   const [sandbox, setSandbox] = useState<SandboxControlsState>(() =>
-    createDefaultSandboxControls(readInitialSandboxMode()),
+    createDefaultSandboxControls(initialNedoTest),
   );
   const [metrics, setMetrics] = useState<SolverMetrics | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>('anatomy');
@@ -51,7 +98,7 @@ export default function App() {
     if (!host) return;
 
     const initial = cloneRecipe(SPECIES_PRESETS[0].recipe);
-    const initialSandbox = createDefaultSandboxControls(readInitialSandboxMode());
+    const initialSandbox = createDefaultSandboxControls(initialNedoTest);
     lastAnatomyKeyRef.current = getAnatomyKey(initial.anatomy);
 
     const engine = new SamudraEngine(host, {
@@ -114,14 +161,7 @@ export default function App() {
   const handleToggleSandboxMode = useCallback(() => {
     setSandbox((prev) => {
       const nextMode = !prev.sandboxMode;
-      try {
-        const url = new URL(window.location.href);
-        if (nextMode) url.searchParams.set('mode', 'nedo-test');
-        else url.searchParams.delete('mode');
-        window.history.replaceState({}, '', url.toString());
-      } catch {
-        // Ignore history restrictions in sandboxed iframes
-      }
+      syncUrlMode(nextMode ? 'nedo-test' : 'studio');
       return {
         ...prev,
         sandboxMode: nextMode,
@@ -225,27 +265,37 @@ export default function App() {
 
       {/* Top-Right Sandbox Mode Switcher + Subtle Interaction Cue */}
       <div className="fixed top-5 right-6 z-20 flex flex-col items-end gap-1.5">
-        <button
-          type="button"
-          onClick={handleToggleSandboxMode}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-            sandbox.sandboxMode
-              ? 'bg-[#7CE8FF]/18 text-[#E6F9FF] border-[#7CE8FF]/45 hover:bg-[#7CE8FF]/26'
-              : 'bg-[#060D18]/90 text-[#B8D0E4] border-[#94C5EB]/22 hover:text-white hover:bg-[#0B1729]'
-          }`}
-        >
-          {sandbox.sandboxMode ? (
-            <>
-              <Layers className="w-3.5 h-3.5 text-[#7CE8FF]" />
-              <span>Exit NeDO Sandbox</span>
-            </>
-          ) : (
-            <>
-              <Box className="w-3.5 h-3.5 text-[#7CE8FF]" />
-              <span>NeDO Collider Test</span>
-            </>
-          )}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onSyncRoute('sandbox')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border bg-[#0A182B]/92 text-[#D6F4FF] border-[#7CE8FF]/35 hover:bg-[#112640] transition-colors whitespace-nowrap"
+          >
+            <Compass className="w-3.5 h-3.5 text-[#7CE8FF]" />
+            <span>3D Park Sandbox</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleSandboxMode}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+              sandbox.sandboxMode
+                ? 'bg-[#7CE8FF]/18 text-[#E6F9FF] border-[#7CE8FF]/45 hover:bg-[#7CE8FF]/26'
+                : 'bg-[#060D18]/90 text-[#B8D0E4] border-[#94C5EB]/22 hover:text-white hover:bg-[#0B1729]'
+            }`}
+          >
+            {sandbox.sandboxMode ? (
+              <>
+                <Layers className="w-3.5 h-3.5 text-[#7CE8FF]" />
+                <span>Exit NeDO Sandbox</span>
+              </>
+            ) : (
+              <>
+                <Box className="w-3.5 h-3.5 text-[#7CE8FF]" />
+                <span>NeDO Collider Test</span>
+              </>
+            )}
+          </button>
+        </div>
 
         <div
           className={`pointer-events-none text-[11px] text-[#8EA7BE] transition-opacity duration-500 ${
